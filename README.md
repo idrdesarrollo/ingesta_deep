@@ -37,11 +37,12 @@ rápido.
 
 | Incluido | Fuera de alcance (otro proyecto) |
 |---|---|
-| Ingesta desde la API BDNS | Troceado de PDF / `documento_chunks` |
+| Ingesta desde la API BDNS | Troceado de PDF / escribir `documento_chunks` |
 | UPSERT en PostgreSQL | Recuperación híbrida y reranking |
-| Scoring V1–V9 por reglas (offline) | Generación de respuestas con LLM |
+| Scoring V1–V9 por reglas (offline) | Embeddings de fragmentos |
 | Embedding BGE-M3 de cada convocatoria | PDF / OCR (pymupdf, pytesseract) |
-| Resolución diferida del historial V9 | API HTTP y frontend |
+| Resolución diferida del historial V9 | LLM en la ingesta diaria |
+| Estandarización manual con LLM (lee `documento_chunks`) | API HTTP y frontend |
 
 ---
 
@@ -118,6 +119,11 @@ Todas las credenciales van por variables de entorno, cargadas desde `.env`
 | `BGE_MODEL` | Modelo de embeddings | `BAAI/bge-m3` |
 | `HF_TOKEN` | Token de Hugging Face (opcional) | — |
 | `BACKFILL_BATCH` | Filas por lote en el backfill de embeddings | `128` |
+| `OPENROUTER_API_KEY` | Clave del LLM (estandarización); obligatoria salvo con `simulado` | — |
+| `LLM_PROVEEDOR` | `openrouter` o `simulado` (sin red ni coste) | `openrouter` |
+| `LLM_BASE_URL` | API compatible con OpenAI | `https://openrouter.ai/api/v1` |
+| `LLM_MODELO` | Modelo de la estandarización | `deepseek/deepseek-v4.1-flash` |
+| `ESTANDARIZACION_MAX_CARACTERES` | Tope de texto enviado (10.000–1.000.000) | `240000` |
 
 **Nunca** commitear `.env`, credenciales ni el DSN.
 
@@ -133,6 +139,7 @@ Tablas principales:
 | `documentos` | Documentos adjuntos de cada convocatoria (UPSERT por `convocatoria_id, url`) |
 | `scoring_results` | V1–V9, `score_raw`, `score_pct`, nivel, `pesos_snapshot`, `v9_estado` |
 | `historial_cache` | Caché de historial V9 por órgano + título normalizado (TTL 30 días) |
+| `convocatoria_estandarizacion` | Ficha JSON v1 por convocatoria (LLM) con trazabilidad: versiones, modelo, `hash_texto`, estado, tokens y coste (migración 009) |
 | `scoring_config` | Pesos y umbrales activos (este repo solo los **lee**) |
 | `feedback`, `learning_runs` | Aprendizaje supervisado (sin productor en este repo) |
 
@@ -153,8 +160,19 @@ Cada tarea es un script independiente; se lanza desde la raíz del proyecto:
 | Actualizar convocatorias | `python updateConvoca.py` | Cierra las abiertas con plazo vencido (sin red) |
 | Actualizar información | `python updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS |
 | Resolver historial V9 | `python resolverHistorial.py` | Calcula V9 por lotes (horario propio) |
+| Estandarizar convocatorias | `python estandarizarConvocatorias.py --codigo 931851 --prueba` | **Manual**: ficha JSON con LLM de una convocatoria |
+| | `python estandarizarConvocatorias.py --pendientes --limite 20` | **Manual**: lote de pendientes (`--forzar`, `--prueba` opcionales) |
 
 (`python` = `.venv\Scripts\python.exe`, o activar antes el entorno.)
+
+La estandarización no tiene horario: necesita la migración 009 y la tabla
+`documento_chunks` (la genera el proceso externo de ingesta de documentos).
+`--prueba` no escribe en la base y deja `output/estandarizacion/<codigo>/entrada.json`
+y `ficha.json`; cada ejecución deja `output/estandarizacion/resumen.json`.
+Evaluación contra un golden set, sin base de datos:
+`python scripts/evaluar_estandarizacion.py --conjunto <dir> [--proveedor simulado]`.
+
+Pruebas: `python -m unittest discover -s tests` (sin base, sin red).
 
 Cada tarea abre y cierra su propia conexión. Todas son **idempotentes**: se
 pueden relanzar sin duplicar datos.
@@ -333,6 +351,7 @@ convocatoriasFecha.py       Tarea: traer por rango de fechas (--desde / --hasta)
 updateConvoca.py            Tarea: cerrar convocatorias vencidas
 updateInfo.py               Tarea: refrescar abiertas contra BDNS
 resolverHistorial.py        Tarea: resolver V9 por lotes
+estandarizarConvocatorias.py Tarea manual: ficha JSON estandarizada con LLM
 keywords/
   db.py                     Conexión PostgreSQL (psycopg2, autocommit, filas DictRow) + .env
   listar_convocatorias.py   Cliente de la API BDNS (paginación)
@@ -343,10 +362,17 @@ keywords/
   historial.py              V9 contra BDNS (solo lo usa resolverHistorial.py)
   embedder.py               Embedding BGE-M3
   format_str.py             Utilidades de texto
+  preprocesado_texto.py     Estandarización: limpieza determinista del texto (sin BD ni red)
+  ficha_estandarizada.py    Estandarización: esquema Pydantic de la ficha v1, citas y estado
+  llm_estandarizador.py     Estandarización: cliente OpenRouter + modo simulado (único código con LLM)
+  estandarizacion.py        Estandarización: consultas, pendientes, bucle y guardado
 variables/variables_.py     Catálogos (reglamentos, finalidades, instrumentos…)
+prompts/                    Prompts versionados (estandarizacion_vN.md; no editar uno publicado)
 scripts/
   backfill_embeddings.py    Backfill masivo de embeddings (GPU, fuera del robot)
   backfill_id_bdns_nivel3.py Backfill de organos.id_bdns_nivel3 (idempotente)
+  evaluar_estandarizacion.py Evaluación campo a campo contra un golden set (sin BD)
+tests/                      Pruebas unittest (sin BD ni red) y mini golden set sintético
 migrations/                 Cambios de esquema numerados y transaccionales
 schema_init.sql             Esquema completo (estado final)
 requirements.txt            Dependencias

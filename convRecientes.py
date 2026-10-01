@@ -19,6 +19,7 @@ def convRecientes():
         'vpd': 'GE',
         'fechaDesde' : f'{fecha_anterior}',
         'fechaHasta' : f'{fecha_reciente}',
+        'tiposBeneficiario' : [4, 3],
         'pageSize' : 10000,
     }
 

@@ -15,13 +15,18 @@ españolas, puntuado y vectorizado.
 
 | Incluido | Excluido (a propósito) |
 |---|---|
-| Ingesta desde la API BDNS | Troceado de PDF / `documento_chunks` |
+| Ingesta desde la API BDNS | Troceado de PDF / escribir `documento_chunks` |
 | UPSERT en PostgreSQL | Recuperación híbrida y reranking |
-| Scoring V1–V9 por reglas (offline) | Generación con LLM sobre los resultados |
+| Scoring V1–V9 por reglas (offline) | Embeddings de fragmentos |
 | Embedding BGE-M3 de la convocatoria | Cualquier dependencia de PDF u OCR |
-| Resolución diferida del historial V9 | API HTTP / frontend |
+| Resolución diferida del historial V9 | LLM en la ingesta diaria |
+| Estandarización manual con LLM (`estandarizarConvocatorias.py`) | API HTTP / frontend |
 
-Lo excluido pertenece a otro proyecto. **La restricción arquitectónica
+Lo excluido pertenece a otro proyecto. La estandarización es una tarea
+**manual y separada de la ingesta**: **lee** `documento_chunks` (lo genera el
+proceso externo de ingesta de documentos), llama a un LLM y escribe solo en
+`convocatoria_estandarizacion` (migración 009). Ninguna tarea de ingesta ni
+`databaseInsert()` importa sus módulos. **La restricción arquitectónica
 principal es que este robot siga siendo ligero y rápido**: sin GPU, sin colas,
 sin microservicios, y con la ruta caliente de ingesta libre de latencia de red
 ajena a la propia descarga.
@@ -450,6 +455,18 @@ cola. Los umbrales sí son los activos: no hay `umbrales_snapshot` en el esquema
 | Actualizar convocatorias | `updateConvoca.py` | Cierra las abiertas con `fecha_fin` vencida | Ninguna |
 | Actualizar información | `updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS | Media |
 | Resolver historial V9 | `resolverHistorial.py` | Lotes de 200, throttling 0,5 s, tope 5 intentos | Controlada |
+| Estandarizar convocatorias | `estandarizarConvocatorias.py` | Manual, sin horario: ficha JSON v1 con un LLM (`--codigo` o `--pendientes --limite N`) | 1 llamada LLM por convocatoria pendiente |
+
+**Estandarización** (`keywords/preprocesado_texto.py` → `llm_estandarizador.py`
+→ `ficha_estandarizada.py`, orquestado por `keywords/estandarizacion.py`):
+universo = abiertas con beneficiario BDNS `3` o `4` (por `catalogo_items.codigo`)
+y todos sus documentos relevantes troceados; preprocesado determinista (fuera
+formularios y duplicados, preferencia por castellano, unión sin solape,
+limpieza de índice/cabeceras/preámbulo, tope por caracteres con selección por
+densidad de términos); una llamada a OpenRouter con `json_schema` estricto,
+validación Pydantic y un reintento; citas comprobadas en código. Pendiente =
+sin fila, `error`, o cambio de `hash_texto`, `schema_version` o
+`version_prompt`. Evaluación sin base: `scripts/evaluar_estandarizacion.py`.
 
 Cada tarea abre y cierra su propia conexión (`conect_database()` /
 `db.close()`, en un `finally`). Se lanzan con el Python del `.venv`

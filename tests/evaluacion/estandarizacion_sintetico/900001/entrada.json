@@ -1,0 +1,39 @@
+{
+  "hechos": {
+    "codigo_bdns": "900001",
+    "descripcion": "Ayudas ficticias a la digitalización de pymes de Villarejo",
+    "organo": {
+      "nivel1": "LOCAL",
+      "nivel2": null,
+      "nivel3": "AYUNTAMIENTO DE VILLAREJO"
+    },
+    "regiones": [],
+    "sectores": [],
+    "beneficiarios": [
+      {
+        "codigo": "3",
+        "nombre": "PYME Y PERSONAS FÍSICAS QUE DESARROLLAN ACTIVIDAD ECONÓMICA"
+      }
+    ],
+    "instrumentos": [
+      {
+        "codigo": "1",
+        "nombre": "SUBVENCIÓN Y ENTREGA DINERARIA SIN CONTRAPRESTACIÓN"
+      }
+    ],
+    "finalidad": {
+      "codigo": "11",
+      "nombre": "Desarrollo empresarial"
+    },
+    "reglamento": null,
+    "presupuesto_total": 100000.0,
+    "fecha_inicio_solicitud": "2026-10-01",
+    "fecha_fin_solicitud": "2026-11-15",
+    "text_inicio": null,
+    "text_fin": null
+  },
+  "texto": "=== Documento: Bases ayudas digitalización.pdf ===\nPrimero. Beneficiarios. Podrán ser beneficiarias las pequeñas y medianas empresas y las personas autónomas con domicilio fiscal en la Comunidad de Madrid, con un máximo de 50 empleados. Segundo. Cuantía. La ayuda será de hasta 6.000 euros por beneficiario y cubrirá como máximo el 80 por ciento del gasto subvencionable. Tercero. Plazo. Las solicitudes podrán presentarse del 1 de octubre al 15 de noviembre de 2026.",
+  "seleccionado": false,
+  "alertas": [],
+  "documentos_usados": []
+}

@@ -16,6 +16,7 @@ def convocatoriasFechas(desde: str, hasta: str):
         'vpd': 'GE',
         'fechaDesde' : desde,
         'fechaHasta' : hasta,
+        'tiposBeneficiario' : [4, 3],
         'pageSize' : 10000,
     }
 

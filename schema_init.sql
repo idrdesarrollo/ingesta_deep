@@ -257,6 +257,36 @@ CREATE TABLE IF NOT EXISTS learning_runs (
 );
 
 -- =============================================================================
+-- 8b. convocatoria_estandarizacion — Ficha JSON estandarizada por convocatoria
+--     (núcleo de matching), generada con un LLM por estandarizarConvocatorias.py
+--     a partir de documento_chunks. Añadido por migrations/009. Mantener
+--     sincronizado.
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS convocatoria_estandarizacion (
+    convocatoria_id      BIGINT PRIMARY KEY
+                             REFERENCES convocatorias(id) ON DELETE CASCADE,
+    datos                JSONB,                 -- NULL si el primer intento falló
+    schema_version       TEXT NOT NULL,
+    version_prompt       TEXT NOT NULL,
+    modelo               TEXT NOT NULL,
+    hash_texto           TEXT NOT NULL,
+    estado               TEXT NOT NULL CHECK (estado IN ('ok', 'revision', 'error')),
+    error                TEXT,
+    documentos_usados    INTEGER[] NOT NULL DEFAULT '{}',
+    caracteres_enviados  INTEGER,
+    tokens_entrada       INTEGER,
+    tokens_salida        INTEGER,
+    coste                NUMERIC(12, 6),
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_conv_estand_estado
+    ON convocatoria_estandarizacion (estado);
+CREATE INDEX IF NOT EXISTS idx_conv_estand_versiones
+    ON convocatoria_estandarizacion (schema_version, version_prompt);
+
+-- =============================================================================
 -- 9. Trigger: actualización automática de updated_at en convocatorias
 -- =============================================================================
 CREATE OR REPLACE FUNCTION set_updated_at()
@@ -314,7 +344,7 @@ BEGIN
       AND table_name IN (
           'organos', 'catalogo_items', 'convocatorias', 'documentos',
           'scoring_results', 'feedback', 'scoring_config', 'learning_runs',
-          'historial_cache'
+          'historial_cache', 'convocatoria_estandarizacion'
       );
 
     SELECT COUNT(*) INTO v_indices
@@ -322,12 +352,13 @@ BEGIN
     WHERE schemaname = 'public'
       AND tablename IN (
           'organos', 'catalogo_items', 'convocatorias', 'documentos',
-          'scoring_results', 'scoring_config', 'historial_cache'
+          'scoring_results', 'scoring_config', 'historial_cache',
+          'convocatoria_estandarizacion'
       );
 
     RAISE NOTICE '==============================================';
     RAISE NOTICE 'Esquema Océano Azul inicializado correctamente';
-    RAISE NOTICE 'Tablas creadas : %/9', v_tablas;
+    RAISE NOTICE 'Tablas creadas : %/10', v_tablas;
     RAISE NOTICE 'Índices creados: %', v_indices;
     RAISE NOTICE '==============================================';
 END;

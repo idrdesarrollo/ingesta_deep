@@ -1,0 +1,104 @@
+{
+  "convocatoria": {
+    "codigo_bdns": "900002",
+    "titulo": "Programa ficticio de internacionalización industrial 2026",
+    "linea": null
+  },
+  "organo": {
+    "nombre": "Agencia ficticia de desarrollo",
+    "nivel": "autonomico"
+  },
+  "ambito": {
+    "ccaa": [
+      {
+        "codigo_ine": "02",
+        "nombre": "Aragón"
+      }
+    ],
+    "provincias": [],
+    "municipios": [],
+    "restriccion": null
+  },
+  "beneficiarios": {
+    "tipos": [
+      "microempresa",
+      "pequena",
+      "mediana"
+    ],
+    "perfil": null,
+    "excluidos": "Grandes empresas en la línea de ferias"
+  },
+  "elegibilidad": [
+    {
+      "id": "D1",
+      "campo": "tamano_empresa",
+      "operador": "not_in",
+      "valor": [
+        "gran_empresa"
+      ],
+      "obligatorio": true,
+      "aplica_si": "línea de ferias",
+      "excepcion": null,
+      "nota": null,
+      "cita": "quedan excluidas las grandes empresas en la línea de ferias"
+    },
+    {
+      "id": "T1",
+      "campo": "ccaa",
+      "operador": "==",
+      "valor": "02",
+      "obligatorio": true,
+      "aplica_si": null,
+      "excepcion": null,
+      "nota": null,
+      "cita": "con establecimiento en Aragón"
+    }
+  ],
+  "sectores": {
+    "cnae_incluidos": [],
+    "cnae_excluidos": [],
+    "descripcion": null
+  },
+  "finalidad": "Desarrollo empresarial",
+  "instrumento": "subvencion",
+  "procedimiento": {
+    "tipo": "concurrencia_competitiva",
+    "criterios_valoracion": []
+  },
+  "cuantia": {
+    "presupuesto_total": 2500000.0,
+    "importe_minimo_por_beneficiario": null,
+    "importe_maximo_por_beneficiario": 200000.0,
+    "porcentaje_maximo": null,
+    "tramos": []
+  },
+  "gastos": {
+    "subvencionables": [],
+    "no_subvencionables": []
+  },
+  "plazos": {
+    "solicitud_inicio": "2026-10-01",
+    "solicitud_inicio_regla": null,
+    "solicitud_fin": "2026-12-31",
+    "solicitud_fin_regla": null,
+    "fin_ejecucion": null
+  },
+  "compatibilidad": {
+    "regimen": null,
+    "compatible_otras_ayudas": null,
+    "limite": null
+  },
+  "tags_matching": [],
+  "alertas_calidad": [],
+  "confianza": {
+    "organo": "alta",
+    "ambito": "alta",
+    "beneficiarios": "alta",
+    "elegibilidad": "alta",
+    "sectores": "alta",
+    "cuantia": "alta",
+    "plazos": "alta",
+    "procedimiento": "alta",
+    "compatibilidad": "alta"
+  }
+}
