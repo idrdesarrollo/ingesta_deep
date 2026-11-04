@@ -610,59 +610,56 @@ def calcular_y_guardar(dat: dict, db: Database) -> None:
     la fila a v9_estado='sin_organo' mediante un JOIN, sin gastar llamadas a
     BDNS ni volver a tocar texto de organismos.
 
-    Ante cualquier error interno no interrumpe el flujo de ingesta.
+    Propaga cualquier excepción: quien la llama (datBBDD.databaseInsert) la
+    registra como etapa 'scoring' y sigue con el embedding.
     """
-    try:
-        conv_id = dat['id']
-        pesos, umbrales = cargar_config_activa(db)
+    conv_id = dat['id']
+    pesos, umbrales = cargar_config_activa(db)
 
-        resultado  = calcular_score_completo(dat, pesos, umbrales, _historial_vacio())
-        criterios  = resultado['criterios']
-        pesos_snap = json.dumps(pesos)
-        v9_estado  = 'pendiente'
+    resultado  = calcular_score_completo(dat, pesos, umbrales, _historial_vacio())
+    criterios  = resultado['criterios']
+    pesos_snap = json.dumps(pesos)
+    v9_estado  = 'pendiente'
 
-        db.query(
-            "UPDATE scoring_results SET es_vigente = FALSE "
-            "WHERE convocatoria_id = %s AND es_vigente = TRUE",
-            data=(conv_id,)
+    db.query(
+        "UPDATE scoring_results SET es_vigente = FALSE "
+        "WHERE convocatoria_id = %s AND es_vigente = TRUE",
+        data=(conv_id,)
+    )
+
+    db.query(
+        '''INSERT INTO scoring_results (
+            convocatoria_id,
+            v1_tramitacion_estandarizada, v2_volumen, v3_cuantia,
+            v4_intermediarios, v5_presupuesto_recurrente, v6_cultura_gestion,
+            v7_req_tecnicos, v8_plazo_cobro, v9_historial,
+            score_raw, score_pct, nivel_asignado,
+            pesos_snapshot, v9_estado, es_vigente
+        ) VALUES (
+            %s,
+            %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, TRUE
+        )''',
+        data=(
+            conv_id,
+            criterios['v1_tramitacion_estandarizada'],
+            criterios['v2_volumen'],
+            criterios['v3_cuantia'],
+            criterios['v4_intermediarios'],
+            criterios['v5_presupuesto_recurrente'],
+            criterios['v6_cultura_gestion'],
+            criterios['v7_req_tecnicos'],
+            criterios['v8_plazo_cobro'],
+            criterios['v9_historial'],
+            resultado['score_raw'], resultado['score_pct'],
+            resultado['nivel'], pesos_snap, v9_estado,
         )
+    )
 
-        db.query(
-            '''INSERT INTO scoring_results (
-                convocatoria_id,
-                v1_tramitacion_estandarizada, v2_volumen, v3_cuantia,
-                v4_intermediarios, v5_presupuesto_recurrente, v6_cultura_gestion,
-                v7_req_tecnicos, v8_plazo_cobro, v9_historial,
-                score_raw, score_pct, nivel_asignado,
-                pesos_snapshot, v9_estado, es_vigente
-            ) VALUES (
-                %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, TRUE
-            )''',
-            data=(
-                conv_id,
-                criterios['v1_tramitacion_estandarizada'],
-                criterios['v2_volumen'],
-                criterios['v3_cuantia'],
-                criterios['v4_intermediarios'],
-                criterios['v5_presupuesto_recurrente'],
-                criterios['v6_cultura_gestion'],
-                criterios['v7_req_tecnicos'],
-                criterios['v8_plazo_cobro'],
-                criterios['v9_historial'],
-                resultado['score_raw'], resultado['score_pct'],
-                resultado['nivel'], pesos_snap, v9_estado,
-            )
-        )
-
-        db.query(
-            "UPDATE convocatorias SET score_pct = %s, nivel_scoring = %s, procesada = TRUE WHERE id = %s",
-            data=(resultado['score_pct'], resultado['nivel'], conv_id)
-        )
-
-    except Exception as e:
-        print(f'[scorer] Error calculando score para conv {dat.get("id")}: {e}')
+    db.query(
+        "UPDATE convocatorias SET score_pct = %s, nivel_scoring = %s, procesada = TRUE WHERE id = %s",
+        data=(resultado['score_pct'], resultado['nivel'], conv_id)
+    )
 
 
 # =============================================================================

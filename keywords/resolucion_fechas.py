@@ -253,12 +253,16 @@ def resolver_fechas(json_, fecha_recepcion, ahora=None):
                         except (ValueError, AttributeError, KeyError):
                             pass
 
+    # Se compara por día, no por instante: las fechas valen 00:00 y el día de
+    # fin de plazo la convocatoria sigue abierta (ahora <= fechaFin con
+    # datetimes la daba por cerrada desde las 00:00 de ese mismo día).
+    hoy = ahora.date()
     if flag_abierto and fechaInicio is None and fechaFin is None:
         estado = 'Indefinida'
     elif fechaFin is not None:
-        if fechaInicio is not None and ahora < fechaInicio:
+        if fechaInicio is not None and hoy < fechaInicio.date():
             estado = 'Pendiente'
-        elif ahora <= fechaFin:
+        elif hoy <= fechaFin.date():
             estado = 'Abierta'
         else:
             estado = 'Cerrada'

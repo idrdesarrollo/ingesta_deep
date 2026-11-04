@@ -1,18 +1,35 @@
 """Refresca desde BDNS las convocatorias abiertas/pendientes/indefinidas.
 
+Una convocatoria se marca 'Cerrada' solo si BDNS dice que ya no existe (204)
+o que no es canónica. Si BDNS falla, no se toca su estado: el error queda
+registrado en errores_procesamiento (etapa 'descarga') para reprocesarla.
+
 Uso: python updateInfo.py
 """
 from keywords import datBBDD
+from keywords.registro_errores import Ejecucion
 
 
 def updateInfo():
     db = datBBDD.conect_database()
+    ejecucion = Ejecucion(db, 'updateInfo')
     try:
-        for row in datBBDD.select_convocatorias_abiertas(db):
-            status = datBBDD.consultar_convotaria(str(row['codigo_bdns']), db, 'UPDATE')
-            if not status:
-                datBBDD.update_date(db, row['id'])
+        try:
+            filas = datBBDD.select_convocatorias_abiertas(db)
+        except Exception as e:
+            ejecucion.registrar('cierre', e)
+            return
+        for row in filas:
+            resultado = datBBDD.consultar_convotaria(str(row['codigo_bdns']), db, 'UPDATE',
+                                                     ejecucion)
+            if resultado in ('no_canonica', 'no_existe'):
+                try:
+                    datBBDD.update_date(db, row['id'])
+                except Exception as e:
+                    ejecucion.registrar('cierre', e, codigo_bdns=row['codigo_bdns'],
+                                        convocatoria_id=row['id'])
     finally:
+        print(ejecucion.resumen())
         db.close()
 
 

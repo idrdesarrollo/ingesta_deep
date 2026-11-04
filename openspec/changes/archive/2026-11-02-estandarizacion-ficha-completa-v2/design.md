@@ -44,7 +44,7 @@ Lo que el prompt deja libre o no cabe en `json_schema` estricto se ajusta así (
 | Canal `registro_general_<organismo>` | Enumerado `registro_general`; el organismo va en `presentacion.lugares` | Un enumerado no admite sufijos variables. |
 | `compatibilidad.regimen_minimis` texto | Se mantiene, y se añade `regimen` (enumerado de v1) | El matching necesita el régimen como valor cerrado. |
 | `beneficiarios.tipo_persona` | Se mantiene, y se añade `tipos` (tamaños de v1) | El matching de empresas depende del tamaño. |
-| `sector` snake_case | Se mantiene, y se añade `sectores_cnae` (incluidos y excluidos) | CNAE para el matching (v1). |
+| `sector` snake_case | Se mantiene, y se añade `sectores_cnae` (incluidos y excluidos) | CNAE para el matching (v1). Admite la letra de sección (`A`–`V`, CNAE-2025: la que usa BDNS) además de división, grupo o clase: BDNS y muchos textos solo dan la sección, y la primera prueba real falló al exigir solo códigos numéricos. |
 | Prefijos `E/A/R/P/T/S/F` | Se añade `D` | Requisitos de dimensión de empresa (v1). |
 | — | `cita` en cada regla y bloque `confianza` | Garantías de v1. |
 
@@ -64,6 +64,13 @@ Se crea a partir del prompt de la plataforma conservando su rol, reglas de extra
 
 ### D5. Modo simulado v2
 Construye la ficha v2 con los hechos BDNS (D8 de v1, con los nombres nuevos) y calcula el estado de forma determinista: `proxima` si la fecha de análisis es anterior al inicio, `cerrada` si es posterior al fin, `abierta` si está entre ambos (días restantes = fin − fecha), `indeterminada` si falta alguna fecha. El resto de bloques van vacíos o nulos y `id_interno` se deriva del código BDNS (`BDNS-<codigo>`).
+
+### D5b. Cuándo una ficha va a revisión
+En las tres primeras fichas reales (01/10/2026) todas quedaron en `revision` con todas las citas verificadas: el LLM marcaba `baja` en bloques cuyo dato el documento no trae (`sectores_cnae` casi siempre, `compatibilidad`, `presupuesto`, `tramitacion`). Se corrige en dos sitios:
+- **Prompt:** `baja` significa texto ambiguo, contradictorio o dudoso; un dato ausente va a nulo, con confianza `alta` y, si es relevante, alerta.
+- **Estado:** `calcular_estado()` solo mira las citas no verificadas y la confianza de `BLOQUES_CLAVE = (beneficiarios, criterios_elegibilidad, ambito_geografico, plazos)`, los que decide el matching. La confianza del resto se guarda igual en la ficha para quien la quiera usar.
+
+*Alternativa descartada:* solo el cambio de prompt. Depende de que el modelo lo siga; el filtro en código hace el estado estable aunque el modelo siga marcando `baja` por ausencia.
 
 ### D6. Evaluación
 Las rutas de escalares y listas de `scripts/evaluar_estandarizacion.py` pasan a las de v2 (lista cerrada en la spec). Un `esperado.json` que no valida contra v2 se registra como `invalidos` en el informe en lugar de abortar la evaluación. El mini-conjunto sintético se reescribe en v2 conservando los tres casos y sus textos, con `fecha_analisis` fija en `entrada.json`.

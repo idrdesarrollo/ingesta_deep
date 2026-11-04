@@ -5,6 +5,7 @@ Uso: python convRecientes.py
 from datetime import datetime, timedelta
 from keywords import listar_convocatorias
 from keywords import datBBDD
+from keywords.registro_errores import Ejecucion
 
 
 def convRecientes():
@@ -28,11 +29,13 @@ def convRecientes():
 
 def ejecutar_busqueda(parametro):
     db = datBBDD.conect_database()
+    ejecucion = Ejecucion(db, 'convRecientes')
     try:
-        convocatorias = listar_convocatorias.traer_convocatorias(parametro)
+        convocatorias = listar_convocatorias.traer_convocatorias(parametro, ejecucion)
         for convocatoria in convocatorias:
-            datBBDD.consultar_convotaria(str(convocatoria), db, 'Recientes')
+            datBBDD.consultar_convotaria(str(convocatoria), db, 'Recientes', ejecucion)
     finally:
+        print(ejecucion.resumen())
         db.close()
 
 

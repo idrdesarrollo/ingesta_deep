@@ -287,6 +287,48 @@ CREATE INDEX IF NOT EXISTS idx_conv_estand_versiones
     ON convocatoria_estandarizacion (schema_version, version_prompt);
 
 -- =============================================================================
+-- 8c. errores_procesamiento — Una fila por error del robot (ingesta,
+--     persistencia, scoring, embedding, cierre, historial V9 y documentos).
+--     La escribe keywords/registro_errores.py y la consume
+--     reprocesarErrores.py. documento_id sin FK a propósito: el error tiene
+--     que seguir identificando un documento ya borrado para descartarlo.
+--     Añadido por migrations/010. Mantener sincronizado.
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS errores_procesamiento (
+    id                     BIGSERIAL PRIMARY KEY,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ejecucion_id           UUID NOT NULL,
+    tarea                  TEXT NOT NULL,
+    etapa                  TEXT NOT NULL
+                               CHECK (etapa IN ('listado', 'descarga', 'upsert', 'scoring',
+                                                'embedding', 'cierre', 'historial_v9',
+                                                'documento')),
+    codigo_bdns            TEXT,
+    convocatoria_id        BIGINT REFERENCES convocatorias(id) ON DELETE SET NULL,
+    documento_id           INTEGER,
+    tipo_error             TEXT NOT NULL,
+    http_status            INTEGER,
+    mensaje                TEXT NOT NULL,
+    traza                  TEXT,
+    contexto               JSONB NOT NULL DEFAULT '{}',
+    estado                 TEXT NOT NULL DEFAULT 'pendiente'
+                               CHECK (estado IN ('pendiente', 'resuelto', 'descartado')),
+    cerrado_at             TIMESTAMPTZ,
+    cerrado_por_ejecucion  UUID
+);
+
+CREATE INDEX IF NOT EXISTS idx_errores_pendientes_codigo
+    ON errores_procesamiento (codigo_bdns, created_at)
+    WHERE estado = 'pendiente';
+CREATE INDEX IF NOT EXISTS idx_errores_documento_pendiente
+    ON errores_procesamiento (documento_id)
+    WHERE etapa = 'documento' AND estado = 'pendiente';
+CREATE INDEX IF NOT EXISTS idx_errores_ejecucion
+    ON errores_procesamiento (ejecucion_id);
+CREATE INDEX IF NOT EXISTS idx_errores_etapa
+    ON errores_procesamiento (etapa, created_at);
+
+-- =============================================================================
 -- 9. Trigger: actualización automática de updated_at en convocatorias
 -- =============================================================================
 CREATE OR REPLACE FUNCTION set_updated_at()
@@ -344,7 +386,7 @@ BEGIN
       AND table_name IN (
           'organos', 'catalogo_items', 'convocatorias', 'documentos',
           'scoring_results', 'feedback', 'scoring_config', 'learning_runs',
-          'historial_cache', 'convocatoria_estandarizacion'
+          'historial_cache', 'convocatoria_estandarizacion', 'errores_procesamiento'
       );
 
     SELECT COUNT(*) INTO v_indices
@@ -353,12 +395,12 @@ BEGIN
       AND tablename IN (
           'organos', 'catalogo_items', 'convocatorias', 'documentos',
           'scoring_results', 'scoring_config', 'historial_cache',
-          'convocatoria_estandarizacion'
+          'convocatoria_estandarizacion', 'errores_procesamiento'
       );
 
     RAISE NOTICE '==============================================';
     RAISE NOTICE 'Esquema Océano Azul inicializado correctamente';
-    RAISE NOTICE 'Tablas creadas : %/10', v_tablas;
+    RAISE NOTICE 'Tablas creadas : %/11', v_tablas;
     RAISE NOTICE 'Índices creados: %', v_indices;
     RAISE NOTICE '==============================================';
 END;

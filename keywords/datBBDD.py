@@ -1,6 +1,4 @@
 import requests
-import re
-from datetime import datetime
 from keywords.db import Database, conectar
 from variables import variables_
 from keywords import get_organo
@@ -42,13 +40,6 @@ def presupuesto(presupuestoTotal):
     numero = f"{presupuestoTotal:,}".translate(miles_translator)
     numero += " €"
     return numero
-
-
-def is_date(texto):
-    if texto and re.match(variables_.patrones[0], texto):
-        date = datetime.strptime(texto, '%d/%m/%Y')
-        return True, date
-    return False, ''
 
 
 # ── PostgreSQL: helpers de catálogo ───────────────────────────────────────────
@@ -218,8 +209,11 @@ def get_id_organo_bdns(nivel3_desc: str):
 
 
 def _update_documentos(db: Database, dat, conv_id):
-    docs = json_documentos(dat.get('documentos', []), dat['codigoBDNS'])
+    docs = json_documentos(dat.get('documentos') or [], dat['codigoBDNS'])
     if not docs:
+        # BDNS ya no lista ningún documento: se borran todos (y sus chunks, en
+        # cascada). Solo se llega aquí con un detalle 200 canónico.
+        db.query("DELETE FROM documentos WHERE convocatoria_id = %s", data=(conv_id,))
         return
     urls = [d['enlaceDocumento'] for d in docs]
 
@@ -239,14 +233,23 @@ def _update_documentos(db: Database, dat, conv_id):
 
 
 # ── Operaciones principales de BD ─────────────────────────────────────────────
-def databaseInsert(dat, db: Database, tipe):
+def databaseInsert(dat, db: Database, tipe, ejecucion):
+    """UPSERT de la convocatoria y sus documentos, scoring y embedding.
+
+    Devuelve True si todo fue bien, False si falló el scoring o el embedding
+    (cada uno se registra con su etapa y no deshace el UPSERT: la conexión va
+    en autocommit) y None si se omitió (modo Recientes con la convocatoria ya
+    guardada). Cualquier excepción anterior (fechas, órgano, catálogos,
+    UPSERT, documentos) se propaga: consultar_convotaria la registra como
+    etapa 'upsert'.
+    """
     conv_id = dat['id']
 
     # En modo Recientes solo insertar si no existe
     if tipe == 'Recientes':
         exists = db.query("SELECT 1 FROM convocatorias WHERE id = %s", data=(conv_id,))
         if exists:
-            return
+            return None
 
     fecha_recepcion = format_fecha(str(dat['fechaRecepcion']))
     fechas = resolver_fechas(dat, fecha_recepcion)
@@ -352,20 +355,35 @@ def databaseInsert(dat, db: Database, tipe):
 
     db.query(upsert_sql, data=values)
     _update_documentos(db, dat, conv_id)
-    # id_bdns_nivel3 ya se resolvió (y persistió) dentro de buscar_organo_id()
-    # más arriba; calcular_y_guardar() no necesita tocar BDNS para V9.
-    _scorer.calcular_y_guardar(dat, db)
-    _embedder.calcular_y_guardar(dat, db)
+
+    # Scoring y embedding, cada uno aislado: un fallo se registra y no impide
+    # el siguiente. id_bdns_nivel3 ya se resolvió (y persistió) dentro de
+    # buscar_organo_id() más arriba; calcular_y_guardar() no toca BDNS para V9.
+    completo = True
+    for etapa, modulo in (('scoring', _scorer), ('embedding', _embedder)):
+        try:
+            modulo.calcular_y_guardar(dat, db)
+        except Exception as e:
+            ejecucion.registrar(etapa, e, codigo_bdns=dat['codigoBDNS'],
+                                convocatoria_id=conv_id)
+            completo = False
+    return completo
 
 
 def conect_database() -> Database:
     return conectar()
 
 
-def select_convocatorias(db: Database):
+def select_convocatorias_vigencia_temporal(db: Database):
+    """Convocatorias cuyo estado puede cambiar solo con el paso del tiempo
+    (Pendiente -> Abierta -> Cerrada), con lo necesario para recalcularlo
+    con resolucion_fechas.resolver_fechas()."""
     return db.query(
-        "SELECT id, fecha_fin_solicitud, text_fin FROM convocatorias "
-        "WHERE estado_vigencia = 'Abierta' AND abierto_indefinido = FALSE"
+        "SELECT id, descripcion, fecha_recepcion, fecha_inicio_solicitud, "
+        "       fecha_fin_solicitud, text_inicio, text_fin, abierto_indefinido, "
+        "       estado_vigencia "
+        "FROM convocatorias "
+        "WHERE estado_vigencia IN ('Abierta', 'Pendiente')"
     )
 
 
@@ -380,29 +398,90 @@ def prueba(db: Database):
     return db.query("SELECT codigo_bdns FROM convocatorias WHERE codigo_bdns = '867073'")
 
 
-def update_date(db: Database, id_convo):
+def update_date(db: Database, id_convo, estado: str = 'Cerrada'):
     db.query(
-        "UPDATE convocatorias SET estado_vigencia = 'Cerrada' WHERE id = %s",
-        data=(id_convo,)
+        "UPDATE convocatorias SET estado_vigencia = %s WHERE id = %s",
+        data=(estado, id_convo)
     )
 
 
-def consultar_convotaria(cog_convo, db_, tipe_):
-    params = {'numConv': cog_convo}
+TIPOS_CANONICOS = ('Concurrencia competitiva - canónica', 'Concesión directa - canónica')
+_INTENTOS_DESCARGA = 5
 
-    for intento in range(5):
+
+def consultar_convotaria(cog_convo, db_, tipe_, ejecucion) -> str:
+    """Pide el detalle de una convocatoria a BDNS y, si es canónica, la guarda.
+
+    Devuelve:
+    - 'ok': guardada, puntuada y con embedding (o omitida en modo Recientes
+      porque ya existía);
+    - 'no_canonica': tipo no canónico, no se guarda (no es un error);
+    - 'no_existe': BDNS respondió 204 (no es un error);
+    - 'error': otro estado HTTP, excepción en los 5 intentos, o fallo al
+      guardar, puntuar o calcular el embedding. Queda registrado.
+
+    Cierra los errores pendientes de la convocatoria según el resultado (ver
+    keywords/registro_errores.py): 'resuelto' si todo fue bien, 'descartado'
+    si ya no hay nada que procesar.
+    """
+    codigo = str(cog_convo)
+
+    response, ultimo_error = None, None
+    for _ in range(_INTENTOS_DESCARGA):
         try:
-            response = requests.get(url=f'{URLAPI}convocatorias', params=params)
-        except Exception:
-            continue
+            response = requests.get(url=f'{URLAPI}convocatorias',
+                                    params={'numConv': codigo}, timeout=60)
+            break
+        except Exception as e:
+            ultimo_error = e
+    if response is None:
+        ejecucion.registrar('descarga', ultimo_error, codigo_bdns=codigo,
+                            contexto={'intentos': _INTENTOS_DESCARGA})
+        return 'error'
 
-        if response.status_code == 200:
-            dat = response.json()
-            if dat['tipoConvocatoria'] not in ['Concurrencia competitiva - canónica', 'Concesión directa - canónica']:
-                return False
-            databaseInsert(dat=dat, db=db_, tipe=tipe_)
-            return True
-        elif response.status_code == 204:
-            return False
+    if response.status_code == 204:
+        ejecucion.cerrar_pendientes(codigo, 'descartado')
+        return 'no_existe'
+    if response.status_code != 200:
+        ejecucion.registrar('descarga', f'BDNS respondió {response.status_code}',
+                            tipo_error=f'HTTP {response.status_code}',
+                            http_status=response.status_code, codigo_bdns=codigo)
+        return 'error'
 
-        return False
+    try:
+        dat = response.json()
+        tipo_convocatoria = dat['tipoConvocatoria']
+    except Exception as e:
+        ejecucion.registrar('descarga', e, codigo_bdns=codigo, http_status=200)
+        return 'error'
+    if tipo_convocatoria not in TIPOS_CANONICOS:
+        ejecucion.cerrar_pendientes(codigo, 'descartado')
+        return 'no_canonica'
+
+    try:
+        completo = databaseInsert(dat=dat, db=db_, tipe=tipe_, ejecucion=ejecucion)
+    except Exception as e:
+        ejecucion.registrar('upsert', e, codigo_bdns=codigo,
+                            convocatoria_id=_id_si_existe(db_, dat.get('id')))
+        return 'error'
+
+    if completo is None:            # Recientes y ya existía: no se procesó nada
+        return 'ok'
+    # _update_documentos acaba de borrar los documentos que BDNS ya no lista.
+    ejecucion.descartar_documentos_borrados(dat['id'])
+    if not completo:
+        return 'error'
+    ejecucion.cerrar_pendientes(codigo, 'resuelto')
+    return 'ok'
+
+
+def _id_si_existe(db: Database, conv_id):
+    """convocatoria_id para registrar un error de UPSERT: solo si la fila
+    existe (la FK rechazaría un id nuevo y el error no se guardaría)."""
+    if conv_id is None:
+        return None
+    try:
+        return conv_id if db.query("SELECT 1 FROM convocatorias WHERE id = %s",
+                                   data=(conv_id,)) else None
+    except Exception:
+        return None

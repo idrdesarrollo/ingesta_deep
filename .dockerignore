@@ -1,0 +1,7 @@
+# Lista blanca: al contexto de build solo va lo que copia docker/Dockerfile.ingesta.
+# Así nunca entran .env (credenciales), .venv (GB) ni .git.
+*
+!docker/requirements-ingesta.txt
+!ingest_documentos.py
+!keywords/db.py
+!keywords/registro_errores.py

@@ -15,6 +15,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Mapping
 
@@ -22,15 +23,17 @@ import requests
 from dotenv import dotenv_values
 from pydantic import ValidationError
 
-from keywords.ficha_estandarizada import esquema_estricto, validar_ficha
+from keywords.ficha_estandarizada import esquema_estricto, ficha_vacia, validar_ficha
 
 RAIZ = Path(__file__).resolve().parent.parent
-VERSION_PROMPT = "estandarizacion_v1"
+VERSION_PROMPT = "estandarizacion_v2"
 TIMEOUT_S = 120
 INTENTOS = 2
 
 PROVEEDORES = ("openrouter", "simulado")
 MIN_CARACTERES, MAX_CARACTERES = 10_000, 1_000_000
+NIVELES_SCORING = ("azul", "oportunidad", "revisar", "descartar")
+NIVELES_DEFECTO = ("azul", "oportunidad")
 
 
 class ConfigInvalida(ValueError):
@@ -44,10 +47,12 @@ class Config:
     base_url: str
     modelo: str
     max_caracteres: int
+    niveles: tuple[str, ...] = NIVELES_DEFECTO
 
     def __repr__(self):  # nunca imprimir la clave
         return (f"Config(proveedor={self.proveedor!r}, base_url={self.base_url!r}, "
-                f"modelo={self.modelo!r}, max_caracteres={self.max_caracteres})")
+                f"modelo={self.modelo!r}, max_caracteres={self.max_caracteres}, "
+                f"niveles={self.niveles})")
 
 
 def entorno_con_dotenv(ruta_env: Path | None = None,
@@ -78,12 +83,20 @@ def cargar_config(environ: Mapping[str, str]) -> Config:
             f"ESTANDARIZACION_MAX_CARACTERES debe ser un entero entre "
             f"{MIN_CARACTERES} y {MAX_CARACTERES}, no {bruto!r}"
         )
+    bruto = environ.get("ESTANDARIZACION_NIVELES") or ",".join(NIVELES_DEFECTO)
+    niveles = tuple(dict.fromkeys(n.strip().lower() for n in bruto.split(",") if n.strip()))
+    if not niveles or not set(niveles) <= set(NIVELES_SCORING):
+        raise ConfigInvalida(
+            f"ESTANDARIZACION_NIVELES debe ser una lista separada por comas de "
+            f"{NIVELES_SCORING}, no {bruto!r}"
+        )
     return Config(
         proveedor=proveedor,
         api_key=api_key,
         base_url=(environ.get("LLM_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/"),
         modelo=(environ.get("LLM_MODELO") or "deepseek/deepseek-v4.1-flash").strip(),
         max_caracteres=max_caracteres,
+        niveles=niveles,
     )
 
 
@@ -96,9 +109,12 @@ AVISO_SELECCION = (
 _ETIQUETA_DOCUMENTO_RE = re.compile(r"</?\s*documento\s*>", re.IGNORECASE)
 
 
-def construir_mensajes(hechos: dict, texto: str, seleccionado: bool) -> list[dict]:
+def construir_mensajes(hechos: dict, texto: str, seleccionado: bool,
+                       fecha_analisis: date) -> list[dict]:
     sistema = (RAIZ / "prompts" / f"{VERSION_PROMPT}.md").read_text(encoding="utf-8")
     partes = [
+        f"<fecha_analisis>{fecha_analisis.isoformat()}</fecha_analisis>",
+        "",
         "<hechos_bdns>",
         json.dumps(hechos, ensure_ascii=False, indent=2, default=str),
         "</hechos_bdns>",
@@ -131,12 +147,12 @@ class ResultadoLLM:
     latencia_s: float = 0.0
 
 
-def estandarizar(config: Config, hechos: dict, texto: str,
-                 seleccionado: bool) -> ResultadoLLM:
-    mensajes = construir_mensajes(hechos, texto, seleccionado)
+def estandarizar(config: Config, hechos: dict, texto: str, seleccionado: bool,
+                 fecha_analisis: date) -> ResultadoLLM:
+    mensajes = construir_mensajes(hechos, texto, seleccionado, fecha_analisis)
     inicio = time.perf_counter()
     if config.proveedor == "simulado":
-        resultado = _simulado(config, hechos, texto, mensajes)
+        resultado = _simulado(hechos, texto, fecha_analisis, mensajes)
     else:
         resultado = _openrouter(config, mensajes)
     resultado.latencia_s = round(time.perf_counter() - inicio, 3)
@@ -161,7 +177,7 @@ def _openrouter(config: Config, mensajes: list[dict]) -> ResultadoLLM:
         "response_format": {
             "type": "json_schema",
             "json_schema": {
-                "name": "ficha_estandarizada_v1",
+                "name": "ficha_estandarizada_v2",
                 "strict": True,
                 "schema": esquema_estricto(),
             },
@@ -232,9 +248,13 @@ def _nivel_organo(nivel1: str) -> str | None:
     return "otros_organismos_publicos"
 
 
+_TIPO_ADMINISTRACION = {"estatal": "estatal", "autonomico": "comunidad_autonoma",
+                        "local": "entidad_local"}
+
+
 def _instrumento(instrumentos: list[dict]) -> str:
     for nombre in (i.get("nombre", "").upper() for i in instrumentos):
-        for clave, valor in (("SUBVENCI", "subvencion"), ("PRÉSTAMO", "prestamo"),
+        for clave, valor in (("SUBVENCI", "subvencion_dineraria"), ("PRÉSTAMO", "prestamo"),
                              ("PRESTAMO", "prestamo"), ("GARANT", "garantia"),
                              ("ESPECIE", "especie")):
             if clave in nombre:
@@ -246,57 +266,62 @@ def _numero_es(texto: str) -> float:
     return float(texto.replace(".", "").replace(",", "."))
 
 
-def _simulado(config: Config, hechos: dict, texto: str,
+def _fecha(valor) -> date | None:
+    return date.fromisoformat(valor) if valor else None
+
+
+def estado_a_fecha(inicio: date | None, fin: date | None,
+                   fecha_analisis: date) -> tuple[str, int | None]:
+    """(estado_a_fecha_analisis, dias_restantes) a partir del plazo de solicitud."""
+    if fin and fecha_analisis > fin:
+        return "cerrada", None
+    if inicio and fecha_analisis < inicio:
+        return "proxima", None
+    if inicio and fin:
+        return "abierta", (fin - fecha_analisis).days
+    return "indeterminada", None
+
+
+def _simulado(hechos: dict, texto: str, fecha_analisis: date,
               mensajes: list[dict]) -> ResultadoLLM:
     global _llamadas_simuladas
     _llamadas_simuladas += 1
 
     organo = hechos.get("organo") or {}
-    tipos = []
+    nivel = _nivel_organo(organo.get("nivel1"))
+    ficha = ficha_vacia(
+        str(hechos["codigo_bdns"]) if hechos.get("codigo_bdns") else None,
+        hechos.get("descripcion") or "",
+        organo.get("nivel3") or organo.get("nivel2") or organo.get("nivel1") or "",
+        fecha_analisis,
+    )
+    ficha["organo_convocante"]["nivel"] = nivel
+    ficha["organo_convocante"]["tipo_administracion"] = (
+        _TIPO_ADMINISTRACION.get(nivel, "otro") if nivel else None)
     for b in hechos.get("beneficiarios") or []:
         for t in _TIPOS_POR_CODIGO.get(str(b.get("codigo")), []):
-            if t not in tipos:
-                tipos.append(t)
-    reglas = [
+            if t not in ficha["beneficiarios"]["tipos"]:
+                ficha["beneficiarios"]["tipos"].append(t)
+    ficha["criterios_elegibilidad"] = [
         {"id": f"D{n}", "campo": "plantilla", "operador": "<=", "valor": int(m.group(1)),
-         "obligatorio": True, "aplica_si": None, "excepcion": None, "nota": None,
-         "cita": m.group(0)}
+         "valor_por_miembros": [], "obligatorio": True, "aplica_si": None,
+         "excepcion": None, "fecha_referencia": None, "nota": None, "cita": m.group(0)}
         for n, m in enumerate(_PLANTILLA_RE.finditer(texto), start=1)
     ]
     hasta = _HASTA_EUROS_RE.search(texto)
-    finalidad = hechos.get("finalidad") or {}
-    ficha = {
-        "convocatoria": {"codigo_bdns": str(hechos.get("codigo_bdns") or ""),
-                         "titulo": hechos.get("descripcion") or "", "linea": None},
-        "organo": {"nombre": organo.get("nivel3") or organo.get("nivel2") or organo.get("nivel1"),
-                   "nivel": _nivel_organo(organo.get("nivel1"))},
-        "ambito": {"ccaa": [], "provincias": [], "municipios": [], "restriccion": None},
-        "beneficiarios": {"tipos": tipos, "perfil": None, "excluidos": None},
-        "elegibilidad": reglas,
-        "sectores": {"cnae_incluidos": [], "cnae_excluidos": [], "descripcion": None},
-        "finalidad": finalidad.get("nombre"),
-        "instrumento": _instrumento(hechos.get("instrumentos") or []),
-        "procedimiento": {"tipo": "otro", "criterios_valoracion": []},
-        "cuantia": {
-            "presupuesto_total": hechos.get("presupuesto_total"),
-            "importe_minimo_por_beneficiario": None,
-            "importe_maximo_por_beneficiario": _numero_es(hasta.group(1)) if hasta else None,
-            "porcentaje_maximo": None,
-            "tramos": [],
-        },
-        "gastos": {"subvencionables": [], "no_subvencionables": []},
-        "plazos": {"solicitud_inicio": hechos.get("fecha_inicio_solicitud"),
-                   "solicitud_inicio_regla": None,
-                   "solicitud_fin": hechos.get("fecha_fin_solicitud"),
-                   "solicitud_fin_regla": None,
-                   "fin_ejecucion": None},
-        "compatibilidad": {"regimen": None, "compatible_otras_ayudas": None, "limite": None},
-        "tags_matching": [],
-        "alertas_calidad": [],
-        "confianza": dict.fromkeys(
-            ["organo", "ambito", "beneficiarios", "elegibilidad", "sectores",
-             "cuantia", "plazos", "procedimiento", "compatibilidad"], "media"),
-    }
+    if hasta:
+        ficha["cuantia"]["importe_maximo_por_beneficiario"] = _numero_es(hasta.group(1))
+    ficha["finalidad"] = (hechos.get("finalidad") or {}).get("nombre")
+    ficha["instrumento"] = _instrumento(hechos.get("instrumentos") or [])
+    ficha["presupuesto"]["total"] = hechos.get("presupuesto_total")
+    plazos = ficha["plazos"]
+    plazos["solicitud_inicio"] = hechos.get("fecha_inicio_solicitud")
+    plazos["solicitud_fin"] = hechos.get("fecha_fin_solicitud")
+    estado, dias = estado_a_fecha(_fecha(plazos["solicitud_inicio"]),
+                                  _fecha(plazos["solicitud_fin"]), fecha_analisis)
+    plazos["estado_a_fecha_analisis"] = estado
+    plazos["dias_restantes_a_fecha_analisis"] = dias
+
     ficha = validar_ficha(ficha)
     return ResultadoLLM(
         ficha=ficha, error=None, version_prompt=VERSION_PROMPT, modelo="simulado",

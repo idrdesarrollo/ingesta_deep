@@ -11,18 +11,20 @@ La ingesta diaria no importa este módulo (ver CLAUDE.md).
 """
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Callable
 
 from keywords import preprocesado_texto as pre
 from keywords.ficha_estandarizada import SCHEMA_VERSION, finalizar_ficha
-from keywords.llm_estandarizador import VERSION_PROMPT, ResultadoLLM
+from keywords.llm_estandarizador import NIVELES_DEFECTO, VERSION_PROMPT, ResultadoLLM
 
 LIMITE_DEFECTO, LIMITE_MIN, LIMITE_MAX = 20, 1, 1000
 
-# (hechos, texto, seleccionado) -> ResultadoLLM
-FuncionLLM = Callable[[dict, str, bool], ResultadoLLM]
+# (hechos, texto, seleccionado, fecha_analisis) -> ResultadoLLM
+FuncionLLM = Callable[[dict, str, bool, date], ResultadoLLM]
 
 
 class OpcionesInvalidas(ValueError):
@@ -42,6 +44,20 @@ class Opciones:
     limite: int = LIMITE_DEFECTO
     forzar: bool = False
     prueba: bool = False
+    fecha_analisis: date = field(default_factory=date.today)
+
+
+def _fecha_analisis(valor) -> date:
+    if valor is None or valor == "":
+        return date.today()
+    if isinstance(valor, date):
+        return valor
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(valor)):
+        raise OpcionesInvalidas("La fecha de análisis debe tener formato AAAA-MM-DD")
+    try:
+        return date.fromisoformat(str(valor))
+    except ValueError:
+        raise OpcionesInvalidas(f"Fecha de análisis inválida: {valor}") from None
 
 
 def validar_opciones(datos: dict) -> Opciones:
@@ -59,7 +75,8 @@ def validar_opciones(datos: dict) -> Opciones:
         raise OpcionesInvalidas(f"El límite debe estar entre {LIMITE_MIN} y {LIMITE_MAX}")
     return Opciones(modo=modo, codigo_bdns=codigo if modo == "una" else None,
                     limite=limite, forzar=bool(datos.get("forzar")),
-                    prueba=bool(datos.get("prueba")))
+                    prueba=bool(datos.get("prueba")),
+                    fecha_analisis=_fecha_analisis(datos.get("fecha_analisis")))
 
 
 # ── Consultas ────────────────────────────────────────────────────────────────
@@ -81,16 +98,24 @@ def comprobar_tablas(db) -> None:
         )
 
 
-def universo(db) -> list[tuple[int, str]]:
+def universo(db, niveles=NIVELES_DEFECTO) -> list[tuple[int, str]]:
     """(id, codigo_bdns) de las abiertas para PYME (código BDNS 3) o gran
-    empresa (4). Se filtra por el código del catálogo, no por su id SERIAL."""
+    empresa (4) cuyo scoring vigente está en `niveles` (ESTANDARIZACION_NIVELES,
+    por defecto 'azul' y 'oportunidad'). Se filtra por
+    el código del catálogo, no por su id SERIAL. Más recientes primero (fecha
+    de recepción en BDNS), para que --limite gaste el presupuesto en las
+    convocatorias nuevas."""
     filas = db.query(
         "SELECT c.id, c.codigo_bdns FROM convocatorias c "
         "WHERE c.estado_vigencia = 'Abierta' "
         "  AND EXISTS (SELECT 1 FROM catalogo_items ci "
         "              WHERE ci.id = ANY(c.beneficiarios_ids) "
         "                AND ci.tipo = 'beneficiario' AND ci.codigo IN ('3', '4')) "
-        "ORDER BY c.id"
+        "  AND EXISTS (SELECT 1 FROM scoring_results sr "
+        "              WHERE sr.convocatoria_id = c.id AND sr.es_vigente "
+        "                AND sr.nivel_asignado = ANY(%s)) "
+        "ORDER BY c.fecha_recepcion DESC, c.id DESC",
+        (list(niveles),),
     )
     return [(f[0], f[1]) for f in filas or []]
 
@@ -261,10 +286,11 @@ def preparar(db, convocatoria_id: int, tope: int) -> pre.TextoPreparado | None:
 
 def _escribir_prueba(dir_salida: Path, codigo_bdns: str, hechos: dict,
                      prep: pre.TextoPreparado, ficha: dict | None, estado: str,
-                     r: ResultadoLLM) -> None:
+                     r: ResultadoLLM, fecha_analisis: date) -> None:
     carpeta = dir_salida / str(codigo_bdns)
     carpeta.mkdir(parents=True, exist_ok=True)
-    entrada = {"hechos": hechos, "texto": prep.texto, "seleccionado": prep.seleccionado,
+    entrada = {"fecha_analisis": fecha_analisis.isoformat(), "hechos": hechos,
+               "texto": prep.texto, "seleccionado": prep.seleccionado,
                "alertas": prep.alertas, "documentos_usados": prep.documentos_usados}
     (carpeta / "entrada.json").write_text(
         json.dumps(entrada, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -274,7 +300,7 @@ def _escribir_prueba(dir_salida: Path, codigo_bdns: str, hechos: dict,
 
 
 def ejecutar(db, opciones: Opciones, llm: FuncionLLM, tope: int,
-             dir_salida: Path, log=print) -> Resumen:
+             dir_salida: Path, niveles=NIVELES_DEFECTO, log=print) -> Resumen:
     """Procesa las convocatorias una a una. Solo falla por conexión o por
     tablas que faltan; los errores del LLM se cuentan en el resumen."""
     comprobar_tablas(db)
@@ -284,7 +310,7 @@ def ejecutar(db, opciones: Opciones, llm: FuncionLLM, tope: int,
             raise OpcionesInvalidas(f"No existe la convocatoria {opciones.codigo_bdns}")
         candidatas = [encontrada]
     else:
-        candidatas = universo(db)
+        candidatas = universo(db, niveles)
 
     resumen = Resumen()
     for convocatoria_id, codigo_bdns in candidatas:
@@ -303,13 +329,14 @@ def ejecutar(db, opciones: Opciones, llm: FuncionLLM, tope: int,
                 log(f"[estandarizacion] {codigo_bdns}: no está pendiente (usa --forzar)")
             continue
 
-        r = llm(hechos, prep.texto, prep.seleccionado)
+        r = llm(hechos, prep.texto, prep.seleccionado, opciones.fecha_analisis)
         resumen.procesadas += 1
         resumen.tokens_entrada += r.tokens_entrada
         resumen.tokens_salida += r.tokens_salida
         resumen.coste += r.coste
         if r.ficha is not None:
-            ficha, estado = finalizar_ficha(r.ficha, prep.texto, prep.alertas)
+            ficha, estado = finalizar_ficha(r.ficha, prep.texto, prep.alertas,
+                                            opciones.fecha_analisis)
         else:
             ficha, estado = None, "error"
             resumen.errores.append({"codigo_bdns": codigo_bdns, "error": r.error})
@@ -318,8 +345,12 @@ def ejecutar(db, opciones: Opciones, llm: FuncionLLM, tope: int,
             f"({len(prep.texto)} caracteres, {r.tokens_entrada}+{r.tokens_salida} tokens)")
 
         if opciones.prueba:
-            _escribir_prueba(dir_salida, codigo_bdns, hechos, prep, ficha, estado, r)
-        elif ficha is not None:
+            _escribir_prueba(dir_salida, codigo_bdns, hechos, prep, ficha, estado, r,
+                             opciones.fecha_analisis)
+            continue
+        # La llamada al LLM puede durar minutos con la conexión inactiva.
+        db.asegurar_conexion()
+        if ficha is not None:
             guardar(db, convocatoria_id, r, ficha, estado, hash_, prep)
         else:
             guardar_error(db, convocatoria_id, r, hash_, prep)

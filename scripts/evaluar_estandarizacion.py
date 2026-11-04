@@ -4,7 +4,9 @@ Evaluación de la estandarización campo a campo contra un golden set.
 Sin base de datos: cada caso es una carpeta <codigo_bdns>/ con entrada.json
 (el que deja `estandarizarConvocatorias.py --prueba`) y esperado.json (la
 ficha revisada por una persona). Los casos sin esperado.json se listan como
-incompletos.
+incompletos, y los que no validan contra la ficha vigente (o no traen
+fecha_analisis), como inválidos. Cada caso se evalúa con la fecha de análisis
+de su entrada.json, así que el estado a fecha es reproducible.
 
 Uso:
     python scripts/evaluar_estandarizacion.py --conjunto <dir>
@@ -17,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 from statistics import mean
 
@@ -28,21 +31,25 @@ RAIZ = Path(__file__).resolve().parent.parent
 DIR_INFORME = RAIZ / "output" / "evaluacion_estandarizacion"
 
 ESCALARES = [
-    "organo.nivel", "instrumento", "procedimiento.tipo", "compatibilidad.regimen",
-    "cuantia.presupuesto_total", "cuantia.importe_minimo_por_beneficiario",
+    "organo_convocante.nivel", "organo_convocante.tipo_administracion", "instrumento",
+    "procedimiento_concesion.tipo", "compatibilidad.regimen", "beneficiarios.tipo_persona",
+    "cuantia.tipo_calculo", "presupuesto.total", "cuantia.importe_minimo_por_beneficiario",
     "cuantia.importe_maximo_por_beneficiario", "cuantia.porcentaje_maximo",
-    "plazos.solicitud_inicio", "plazos.solicitud_fin",
+    "plazos.solicitud_inicio", "plazos.solicitud_fin", "plazos.estado_a_fecha_analisis",
 ]
 LISTAS = {
     "beneficiarios.tipos": lambda f: f["beneficiarios"]["tipos"],
-    "ambito.ccaa": lambda f: [t["codigo_ine"] for t in f["ambito"]["ccaa"]],
-    "ambito.provincias": lambda f: [t["codigo_ine"] for t in f["ambito"]["provincias"]],
-    "sectores.cnae_incluidos": lambda f: f["sectores"]["cnae_incluidos"],
-    "sectores.cnae_excluidos": lambda f: f["sectores"]["cnae_excluidos"],
-    "elegibilidad": lambda f: [
+    "ambito_geografico.ccaa": lambda f: [t["codigo_ine"] for t in f["ambito_geografico"]["ccaa"]],
+    "ambito_geografico.provincias":
+        lambda f: [t["codigo_ine"] for t in f["ambito_geografico"]["provincias"]],
+    "sectores_cnae.incluidos": lambda f: f["sectores_cnae"]["incluidos"],
+    "sectores_cnae.excluidos": lambda f: f["sectores_cnae"]["excluidos"],
+    "sector": lambda f: f["sector"],
+    "lineas": lambda f: [linea["codigo"] for linea in f["lineas"]],
+    "criterios_elegibilidad": lambda f: [
         json.dumps([r["campo"], r["operador"], r["valor"], r["obligatorio"]],
                    ensure_ascii=False, sort_keys=True)
-        for r in f["elegibilidad"]
+        for r in f["criterios_elegibilidad"]
     ],
 }
 
@@ -63,7 +70,7 @@ def _p95(valores: list[float]) -> float:
 def evaluar(conjunto: Path, config: llm_estandarizador.Config) -> dict:
     escalares = {c: {"aciertos": 0, "total": 0} for c in ESCALARES}
     listas = {c: {"tp": 0, "fp": 0, "fn": 0} for c in LISTAS}
-    casos, incompletos, errores, latencias = [], [], [], []
+    casos, incompletos, invalidos, errores, latencias = [], [], [], [], []
     citas_total = citas_ok = 0
     tokens_entrada = tokens_salida = 0
     coste = 0.0
@@ -73,10 +80,16 @@ def evaluar(conjunto: Path, config: llm_estandarizador.Config) -> dict:
             incompletos.append(carpeta.name)
             continue
         entrada = json.loads((carpeta / "entrada.json").read_text(encoding="utf-8"))
-        esperado = validar_ficha(
-            json.loads((carpeta / "esperado.json").read_text(encoding="utf-8")))
+        try:
+            fecha_analisis = date.fromisoformat(entrada["fecha_analisis"])
+            esperado = validar_ficha(
+                json.loads((carpeta / "esperado.json").read_text(encoding="utf-8")))
+        except (KeyError, ValueError) as e:  # ValidationError es un ValueError
+            invalidos.append({"caso": carpeta.name, "motivo": str(e)[:300]})
+            continue
         r = llm_estandarizador.estandarizar(
-            config, entrada["hechos"], entrada["texto"], entrada.get("seleccionado", False))
+            config, entrada["hechos"], entrada["texto"], entrada.get("seleccionado", False),
+            fecha_analisis)
         tokens_entrada += r.tokens_entrada
         tokens_salida += r.tokens_salida
         coste += r.coste
@@ -89,7 +102,8 @@ def evaluar(conjunto: Path, config: llm_estandarizador.Config) -> dict:
             errores.append({"caso": carpeta.name, "error": r.error})
             caso["error"] = r.error
             continue
-        obtenido, _ = finalizar_ficha(r.ficha, entrada["texto"], entrada.get("alertas", []))
+        obtenido, _ = finalizar_ficha(r.ficha, entrada["texto"], entrada.get("alertas", []),
+                                      fecha_analisis)
 
         for campo in ESCALARES:
             esp, obt = _valor(esperado, campo), _valor(obtenido, campo)
@@ -106,7 +120,7 @@ def evaluar(conjunto: Path, config: llm_estandarizador.Config) -> dict:
             if esp != obt:
                 caso["diferencias"][campo] = {"sobrantes": sorted(obt - esp),
                                               "faltantes": sorted(esp - obt)}
-        for regla in obtenido["elegibilidad"]:
+        for regla in obtenido["criterios_elegibilidad"]:
             citas_total += 1
             citas_ok += bool(regla["cita_verificada"])
 
@@ -118,6 +132,7 @@ def evaluar(conjunto: Path, config: llm_estandarizador.Config) -> dict:
         "modelo": "simulado" if config.proveedor == "simulado" else config.modelo,
         "casos_evaluados": len(casos),
         "incompletos": incompletos,
+        "invalidos": invalidos,
         "errores": errores,
         "acierto_escalares": {c: ratio(v["aciertos"], v["total"]) for c, v in escalares.items()},
         "listas": {c: {"precision": ratio(v["tp"], v["tp"] + v["fp"]),
@@ -138,7 +153,8 @@ def informe_markdown(informe: dict) -> str:
         "# Evaluación de la estandarización", "",
         f"- Proveedor: `{informe['proveedor']}` · modelo: `{informe['modelo']}`",
         f"- Casos evaluados: {informe['casos_evaluados']} · incompletos: "
-        f"{len(informe['incompletos'])} · errores: {len(informe['errores'])}",
+        f"{len(informe['incompletos'])} · inválidos: {len(informe['invalidos'])} · "
+        f"errores: {len(informe['errores'])}",
         f"- Citas verificadas: {informe['citas_verificadas_pct']} %",
         f"- Tokens: {informe['tokens_entrada']} + {informe['tokens_salida']} · "
         f"coste: {informe['coste_total']} $",
@@ -161,6 +177,9 @@ def informe_markdown(informe: dict) -> str:
     if informe["incompletos"]:
         lineas += ["## Casos incompletos (sin esperado.json)", ""]
         lineas += [f"- {c}" for c in informe["incompletos"]]
+    if informe["invalidos"]:
+        lineas += ["", "## Casos inválidos (esperado.json o fecha_analisis no válidos)", ""]
+        lineas += [f"- {c['caso']}: {c['motivo']}" for c in informe["invalidos"]]
     return "\n".join(lineas) + "\n"
 
 

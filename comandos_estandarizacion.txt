@@ -1,0 +1,114 @@
+COMANDOS DE ESTANDARIZACIÓN DE CONVOCATORIAS (ficha JSON v2 con LLM)
+=====================================================================
+
+Ejecutar desde la carpeta del proyecto, con el entorno virtual activado:
+
+    .venv\Scripts\Activate.ps1          (PowerShell)
+    .venv\Scripts\activate.bat          (cmd)
+
+Configuración en .env (ver .env.example):
+    OPENROUTER_API_KEY=...              obligatoria salvo con LLM_PROVEEDOR=simulado
+    LLM_PROVEEDOR=openrouter | simulado (simulado = sin red ni coste, para pruebas)
+    LLM_MODELO=deepseek/deepseek-v4.1-flash
+    ESTANDARIZACION_MAX_CARACTERES=240000   (10000-1000000)
+    ESTANDARIZACION_NIVELES=azul,oportunidad   (añadir ,revisar para incluir las de revisar)
+
+Orden de proceso en --pendientes: de la convocatoria MÁS RECIENTE a la MÁS
+ANTIGUA (fecha_recepcion DESC). Con --limite N se procesan las N más nuevas
+que estén pendientes.
+
+
+1. UNA CONVOCATORIA (--codigo)
+------------------------------
+
+# Prueba: no escribe en la base; deja output\estandarizacion\<codigo>\entrada.json y ficha.json
+python estandarizarConvocatorias.py --codigo 931851 --prueba
+
+# Real: guarda en convocatoria_estandarizacion (solo si está pendiente)
+python estandarizarConvocatorias.py --codigo 931851
+
+# Reprocesar aunque no esté pendiente
+python estandarizarConvocatorias.py --codigo 931851 --forzar
+
+# Reprocesar en modo prueba
+python estandarizarConvocatorias.py --codigo 931851 --forzar --prueba
+
+# Con fecha de análisis distinta de hoy (estado y días restantes a esa fecha)
+python estandarizarConvocatorias.py --codigo 931851 --fecha-analisis 2026-10-01
+python estandarizarConvocatorias.py --codigo 931851 --prueba --fecha-analisis 2026-10-01
+
+
+2. LOTE DE PENDIENTES (--pendientes)
+------------------------------------
+Universo: convocatorias abiertas para PYME (BDNS 3) o gran empresa (BDNS 4).
+Pendiente = sin fila, en error, o con cambio de texto, esquema o versión de prompt.
+--limite: máximo de convocatorias enviadas al LLM (1-1000, defecto 20).
+
+# Lote por defecto (20 más recientes pendientes)
+python estandarizarConvocatorias.py --pendientes
+
+# Lote con límite
+python estandarizarConvocatorias.py --pendientes --limite 5
+python estandarizarConvocatorias.py --pendientes --limite 100
+python estandarizarConvocatorias.py --pendientes --limite 1000
+
+# Prueba del lote sin escribir en la base
+python estandarizarConvocatorias.py --pendientes --limite 5 --prueba
+
+# Reprocesar todas (aunque ya estén estandarizadas), las más recientes primero
+python estandarizarConvocatorias.py --pendientes --limite 50 --forzar
+
+# Reprocesar en modo prueba
+python estandarizarConvocatorias.py --pendientes --limite 5 --forzar --prueba
+
+# Con fecha de análisis
+python estandarizarConvocatorias.py --pendientes --limite 20 --fecha-analisis 2026-10-01
+
+# Todas las opciones juntas
+python estandarizarConvocatorias.py --pendientes --limite 10 --forzar --prueba --fecha-analisis 2026-10-01
+
+
+3. SIN COSTE (proveedor simulado, sin llamar a OpenRouter)
+----------------------------------------------------------
+
+# PowerShell
+$env:LLM_PROVEEDOR="simulado"; python estandarizarConvocatorias.py --codigo 931851 --prueba
+$env:LLM_PROVEEDOR="simulado"; python estandarizarConvocatorias.py --pendientes --limite 5 --prueba
+Remove-Item Env:LLM_PROVEEDOR       (volver a lo que diga .env)
+
+# cmd
+set LLM_PROVEEDOR=simulado && python estandarizarConvocatorias.py --pendientes --limite 5 --prueba
+
+
+4. EVALUACIÓN CONTRA GOLDEN SET (sin base de datos)
+---------------------------------------------------
+Cada caso es una carpeta <codigo_bdns>\ con entrada.json y esperado.json.
+Informe: output\evaluacion_estandarizacion\informe.json e informe.md
+
+python scripts\evaluar_estandarizacion.py --conjunto tests\evaluacion\estandarizacion_sintetico
+python scripts\evaluar_estandarizacion.py --conjunto tests\evaluacion\estandarizacion_sintetico --proveedor simulado
+python scripts\evaluar_estandarizacion.py --conjunto tests\evaluacion\estandarizacion_sintetico --proveedor openrouter
+python scripts\evaluar_estandarizacion.py --conjunto tests\evaluacion\estandarizacion_sintetico --modelo deepseek/deepseek-v4.1-flash
+python scripts\evaluar_estandarizacion.py --conjunto tests\evaluacion\estandarizacion_sintetico --salida output\mi_informe
+
+# Evaluar casos reales generados con --prueba
+python scripts\evaluar_estandarizacion.py --conjunto output\estandarizacion
+
+
+5. AYUDA Y TESTS
+----------------
+
+python estandarizarConvocatorias.py --help
+python scripts\evaluar_estandarizacion.py --help
+
+python -m unittest tests.test_estandarizacion tests.test_ficha tests.test_llm tests.test_evaluacion
+python -m unittest discover tests
+
+
+SALIDAS
+-------
+- Siempre: output\estandarizacion\resumen.json (procesadas, saltadas, sin_texto,
+  errores, tokens y coste). También se imprime por consola.
+- Con --prueba: output\estandarizacion\<codigo_bdns>\entrada.json y ficha.json.
+- Códigos de salida: 0 = OK, 1 = error (tabla faltante / convocatoria inexistente),
+  2 = error de configuración u opciones.

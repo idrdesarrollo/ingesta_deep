@@ -9,11 +9,29 @@ Pipeline: API BDNS → UPSERT PostgreSQL → scoring V1–V9 (reglas) → embedd
 
 ## Fuera de alcance (a propósito)
 No vive aquí, y no debe añadirse sin decidirlo antes:
-- Troceado de PDF / `documento_chunks` (nivel fragmento).
 - Recuperación híbrida, reranking, generación con LLM.
-- Cualquier dependencia de PDF u OCR (pymupdf, pytesseract).
+- Cualquier dependencia de PDF u OCR (pymupdf, pytesseract, doctr) o torch
+  con CUDA **en el `.venv` del robot** (`requirements.txt`).
 
 Ese es otro proyecto. Este robot debe seguir siendo ligero y rápido.
+
+## Ingesta de documentos (en docker, no en el .venv)
+Decidido el 2026-11-03: `ingest_documentos.py` (documentos → descarga → OCR →
+troceado → BGE-M3 → `documento_chunks`) se trajo de oceano-data a la raíz de
+este repo, para tener toda la ingesta en un sitio. Corre SOLO en docker con
+GPU: `docker/Dockerfile.ingesta` (deps congeladas en
+`docker/requirements-ingesta.txt`, Python 3.14), servicio `ingesta` de
+`docker-compose.yml` (`docker compose run --rm ingesta`).
+- Sus dependencias no se añaden a `requirements.txt`, y ninguna tarea del
+  `.venv` la importa.
+- `.dockerignore` es una lista blanca: si la imagen necesita un archivo
+  nuevo, añadirlo ahí y en el `COPY` del Dockerfile. Nunca abrirla a `*`
+  (metería `.env` y `.venv` en el contexto de build).
+- Usa dos conexiones de `keywords/db.py` (variables `DB_*`, ya no
+  `OCEANO_DSN`): `conectar_transaccional()` para los chunks, sin autocommit y
+  con commit/rollback por documento, y `conectar()` (autocommit) para el
+  registro de errores. No pasar los chunks a la conexión en autocommit
+  (chunks a medias = documento que se da por procesado).
 
 ## Stack
 - Python >= 3.10 (verificado con 3.13) en entorno virtual `.venv`
@@ -27,8 +45,9 @@ Ese es otro proyecto. Este robot debe seguir siendo ligero y rápido.
 
 ## Mapa del código
 - `convocatorias.py`, `convRecientes.py`, `convocatoriasFecha.py`,
-  `updateConvoca.py`, `updateInfo.py`, `resolverHistorial.py` — las 6
-  tareas (scripts con `if __name__ == '__main__'`).
+  `updateConvoca.py`, `updateInfo.py`, `resolverHistorial.py`,
+  `reprocesarErrores.py` — las 7 tareas (scripts con
+  `if __name__ == '__main__'`).
 - `keywords/db.py` — conexión PostgreSQL (psycopg2, autocommit, filas
   `DictRow` accesibles por índice y por nombre). Sustituye a `RPA.Database`
   con la misma semántica; carga `.env`.
@@ -44,6 +63,12 @@ Ese es otro proyecto. Este robot debe seguir siendo ligero y rápido.
   de red (llamadas a BDNS para V9). Solo la llama `resolverHistorial.py`,
   nunca la ingesta.
 - `keywords/embedder.py` — embedding BGE-M3 de descripción + bases reguladoras.
+- `keywords/registro_errores.py` — `Ejecucion(db, tarea)`: único escritor de
+  `errores_procesamiento` (migración 010). Registrar nunca lanza. `scorer` y
+  `embedder` propagan sus excepciones: las registra `databaseInsert()`.
+- `reprocesarErrores.py` — vuelve a pedir a BDNS las convocatorias con errores
+  pendientes (`--codigo`, `--limite`, `--max-intentos`, `--dry-run`) por el
+  mismo camino que la carga (`consultar_convotaria`).
 - `keywords/resolucion_fechas.py` — parseo de fechas en texto libre (es/ca/gl) y
   cálculo de `estadoVigencia`. Sin dependencias de BD: testeable
   en aislado. `datBBDD.py` solo llama a `resolver_fechas()`/`format_fecha()`.
@@ -51,6 +76,10 @@ Ese es otro proyecto. Este robot debe seguir siendo ligero y rápido.
   que resuelve `scoring_results.v9_estado='pendiente'/'error'` por lotes,
   con caché (`historial_cache`) y throttling. Nunca se llama desde la
   ingesta principal.
+- `ingest_documentos.py` — ingesta de documentos → `documento_chunks` (en
+  docker, ver "Ingesta de documentos").
+- `ejecutar_ingesta.bat` — proceso completo en orden (convRecientes,
+  updateConvoca, resolverHistorial, ingesta docker, estandarización).
 - `variables/variables_.py` — catálogos.
 - `scripts/backfill_embeddings.py` — backfill masivo. Se ejecuta FUERA del
   entorno del robot (necesita torch con CUDA).

@@ -7,6 +7,7 @@ import argparse
 
 from keywords import listar_convocatorias
 from keywords import datBBDD
+from keywords.registro_errores import Ejecucion
 
 
 def convocatoriasFechas(desde: str, hasta: str):
@@ -25,11 +26,13 @@ def convocatoriasFechas(desde: str, hasta: str):
 
 def ejecutar_busqueda(parametro):
     db = datBBDD.conect_database()
+    ejecucion = Ejecucion(db, 'convocatoriasFecha')
     try:
-        convocatorias = listar_convocatorias.traer_convocatorias(parametro)
+        convocatorias = listar_convocatorias.traer_convocatorias(parametro, ejecucion)
         for convocatoria in convocatorias:
-            datBBDD.consultar_convotaria(str(convocatoria), db, 'Fechas')
+            datBBDD.consultar_convotaria(str(convocatoria), db, 'Fechas', ejecucion)
     finally:
+        print(ejecucion.resumen())
         db.close()
 
 

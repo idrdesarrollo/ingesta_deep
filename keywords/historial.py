@@ -15,10 +15,14 @@ _BDNS_URL = 'https://www.infosubvenciones.es/bdnstrans/api'
 _RE_ANIO = re.compile(r'\b(19|20)\d{2}\b')
 _RE_NO_ALFANUM = re.compile(r'[^a-z0-9\s]')
 _RE_ESPACIOS = re.compile(r'\s+')
+# Huecos sin rellenar en los títulos ("Orden DBF/…../2026"): el firewall de
+# BDNS rechaza cualquier búsqueda que contenga "../" (lo toma por path
+# traversal) y devuelve una página HTML "Página Rechazada" con status 200.
+_RE_PUNTOS_SUSPENSIVOS = re.compile(r'[.…]{2,}|…')
 
 
 class HistorialBDNSError(Exception):
-    """Fallo al consultar BDNS (red, timeout, status != 200).
+    """Fallo al consultar BDNS (red, timeout, status != 200, respuesta no JSON).
 
     Se distingue a propósito de un resultado vacío genuino (n_similares=0),
     que es una respuesta válida y no debe reintentarse indefinidamente.
@@ -38,6 +42,20 @@ def normalizar_titulo(titulo: str) -> str:
     t = _RE_NO_ALFANUM.sub(' ', t)
     t = _RE_ESPACIOS.sub(' ', t).strip()
     return t
+
+
+def texto_busqueda(titulo: str) -> str:
+    """Texto a enviar a la búsqueda de BDNS para este título.
+
+    BDNS busca el texto como frase literal dentro de la descripción: cualquier
+    cambio (quitar puntos, juntar espacios) hace que no encuentre nada. Por
+    eso un título sin huecos se envía exactamente igual. Si tiene huecos
+    ("…", ".."), se envía el fragmento más largo entre ellos, tal cual: sigue
+    siendo una frase literal del título y ya no puede formar "../"."""
+    titulo = titulo or ''
+    if not _RE_PUNTOS_SUSPENSIVOS.search(titulo):
+        return titulo
+    return max(_RE_PUNTOS_SUSPENSIVOS.split(titulo), key=len).strip()
 
 
 def _obtener_presupuesto(numero_convocatoria: str):
@@ -66,14 +84,15 @@ def buscar_historial_previo(id_organo_nivel3: int, titulo: str) -> dict:
     misma descripción. La tasa de ejecución se calcula comparando los presupuestos
     de las 2 ediciones más recientes.
 
-    Lanza HistorialBDNSError si la consulta falla (red/timeout/status != 200):
+    Lanza HistorialBDNSError si la consulta falla (red/timeout/status != 200/
+    respuesta que no es JSON):
     el llamador (resolverHistorial.py) decide cómo reintentar. Un resultado
     sin coincidencias es válido y se devuelve normalmente (n_similares=0).
     """
     params = {
         'vpd': 'GE',
         'organos': [id_organo_nivel3],
-        'descripcion': titulo,
+        'descripcion': texto_busqueda(titulo),
         'descripcionTipoBusqueda': 0,
         'pageSize': 50,
         'page': 0,
@@ -91,7 +110,14 @@ def buscar_historial_previo(id_organo_nivel3: int, titulo: str) -> dict:
     if resp.status_code != 200:
         raise HistorialBDNSError(f'status {resp.status_code} buscando historial')
 
-    convocatorias = resp.json().get('content', [])
+    try:
+        convocatorias = resp.json().get('content', [])
+    except ValueError as e:
+        # 200 con HTML: p. ej. la página "Página Rechazada" del firewall.
+        raise HistorialBDNSError(
+            f'respuesta no JSON buscando historial '
+            f'({resp.headers.get("content-type")}): {resp.text[:120]!r}'
+        ) from e
 
     anios = sorted({
         c['fechaRecepcion'][:4]

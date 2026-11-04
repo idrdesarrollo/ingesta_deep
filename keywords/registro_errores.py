@@ -1,0 +1,161 @@
+"""Registro de errores de procesamiento en la tabla errores_procesamiento.
+
+Es el ÚNICO sitio que escribe en esa tabla. Cada tarea crea una
+`Ejecucion(db, '<tarea>')` al empezar, la pasa hacia abajo y al terminar
+imprime `ejecucion.resumen()`.
+
+Regla de oro: registrar nunca interrumpe el proceso. Si el INSERT (o un
+cierre) falla -p. ej. la base de datos no responde o falta la migración 010-
+el error original y el fallo se escriben por stderr y la tarea sigue.
+
+`db` es un keywords.db.Database en autocommit: el INSERT del error es
+independiente de la sentencia que falló y no lo deshace un rollback ajeno.
+
+Etapas (ver migrations/010_errores_procesamiento.sql):
+- reprocesables por convocatoria: descarga, upsert, scoring, embedding.
+  Las cierra cualquier tarea que vuelva a procesar la convocatoria.
+- documento: fallo de un PDF. Lo cierra la ingesta de documentos al
+  procesarlo, o el borrado del documento (pasa a 'descartado').
+- no reprocesables: listado, cierre, historial_v9.
+
+Solo depende de la biblioteca estándar y de keywords/db.py: la imagen docker
+de la ingesta de documentos también lo copia.
+"""
+import json
+import sys
+import traceback
+import uuid
+
+# Tope de errores 'documento' pendientes a partir del cual la ingesta deja de
+# intentar un documento. Lo comparten ingest_documentos.py y
+# reprocesarErrores.py: un solo tope que mantener.
+MAX_INTENTOS_DOCUMENTO = 3
+
+ETAPAS_REPROCESABLES = ('descarga', 'upsert', 'scoring', 'embedding')
+
+_MAX_CARACTERES = 8000
+
+_SQL_INSERT = '''
+    INSERT INTO errores_procesamiento (
+        ejecucion_id, tarea, etapa, codigo_bdns, convocatoria_id, documento_id,
+        tipo_error, http_status, mensaje, traza, contexto
+    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CAST(%s AS jsonb))
+'''
+
+# Prefijo común de los cierres: solo toca filas pendientes, así cerrar es
+# idempotente aunque dos tareas cierren los mismos errores a la vez.
+_SQL_CERRAR = '''
+    UPDATE errores_procesamiento e
+    SET estado = %s, cerrado_at = NOW(), cerrado_por_ejecucion = %s
+    WHERE e.estado = 'pendiente'
+'''
+
+
+class Ejecucion:
+    def __init__(self, db, tarea: str):
+        self.db = db
+        self.tarea = tarea
+        self.id = str(uuid.uuid4())
+        self.errores = 0
+
+    # ── Registro ─────────────────────────────────────────────────────────
+    def registrar(self, etapa: str, error, *, codigo_bdns=None, convocatoria_id=None,
+                  documento_id=None, http_status=None, tipo_error=None,
+                  contexto=None) -> None:
+        """Guarda un error. `error` es una excepción (tipo_error y traza salen
+        de ella) o un texto (entonces tipo_error es obligatorio). Nunca lanza."""
+        self.errores += 1
+        try:
+            if isinstance(error, BaseException):
+                tipo = tipo_error or type(error).__name__
+                mensaje = str(error) or tipo
+                traza = ''.join(traceback.format_exception(type(error), error,
+                                                           error.__traceback__))
+            else:
+                if not tipo_error:
+                    raise ValueError('registrar() con un texto necesita tipo_error')
+                tipo, mensaje, traza = tipo_error, str(error), None
+
+            self.db.query(_SQL_INSERT, data=(
+                self.id, self.tarea, etapa,
+                str(codigo_bdns) if codigo_bdns is not None else None,
+                convocatoria_id, documento_id,
+                tipo, http_status, _truncar(mensaje), _truncar(traza),
+                json.dumps(contexto or {}, ensure_ascii=False, default=str),
+            ))
+        except Exception as fallo:
+            _a_stderr(f'no se pudo registrar el error [{etapa}] '
+                      f'(codigo_bdns={codigo_bdns}, documento_id={documento_id}): '
+                      f'{error!r}; fallo al registrar: {fallo!r}')
+
+    # ── Cierres ──────────────────────────────────────────────────────────
+    def cerrar_pendientes(self, codigo_bdns, estado: str) -> int:
+        """Cierra los pendientes de las etapas reprocesables de una convocatoria.
+        Con 'descartado' (la convocatoria ya no existe o no es canónica)
+        también los de 'documento': ya no hay nada que procesar. Con
+        'resuelto' NO toca 'documento': re-guardar no arregla un PDF."""
+        etapas = list(ETAPAS_REPROCESABLES)
+        if estado == 'descartado':
+            etapas.append('documento')
+        return self._cerrar(
+            _SQL_CERRAR + ' AND e.codigo_bdns = %s AND e.etapa = ANY(%s) RETURNING e.id',
+            (estado, self.id, str(codigo_bdns), etapas))
+
+    def cerrar_documento(self, documento_id) -> int:
+        """La ingesta procesó el documento: sus errores pasan a 'resuelto'."""
+        return self._cerrar(
+            _SQL_CERRAR + " AND e.etapa = 'documento' AND e.documento_id = %s RETURNING e.id",
+            ('resuelto', self.id, documento_id))
+
+    def descartar_documentos_borrados(self, convocatoria_id=None) -> int:
+        """Pasa a 'descartado' los pendientes de 'documento' cuyo documento ya
+        no existe (BDNS dejó de listarlo y _update_documentos lo borró). Sin
+        convocatoria_id, para todas las convocatorias."""
+        sql = _SQL_CERRAR + '''
+              AND e.etapa = 'documento'
+              AND e.documento_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM documentos d WHERE d.id = e.documento_id)'''
+        data = ('descartado', self.id)
+        if convocatoria_id is not None:
+            sql += ' AND e.convocatoria_id = %s'
+            data += (convocatoria_id,)
+        return self._cerrar(sql + ' RETURNING e.id', data)
+
+    def resolver_documentos_con_chunks(self) -> int:
+        """Pasa a 'resuelto' los pendientes de 'documento' cuyo documento ya
+        tiene chunks (la ingesta los guardó pero falló al cerrar el error)."""
+        return self._cerrar(
+            _SQL_CERRAR + '''
+              AND e.etapa = 'documento'
+              AND EXISTS (SELECT 1 FROM documento_chunks dc WHERE dc.documento_id = e.documento_id)
+              RETURNING e.id''',
+            ('resuelto', self.id))
+
+    def cerrar_historial(self, convocatoria_id) -> int:
+        """resolverHistorial.py calculó V9: sus errores 'historial_v9' se resuelven."""
+        return self._cerrar(
+            _SQL_CERRAR + " AND e.etapa = 'historial_v9' AND e.convocatoria_id = %s RETURNING e.id",
+            ('resuelto', self.id, convocatoria_id))
+
+    def _cerrar(self, sql: str, data: tuple) -> int:
+        """Devuelve cuántos errores cerró (0 si el UPDATE falla: nunca lanza)."""
+        try:
+            return len(self.db.query(sql, data=data) or [])
+        except Exception as fallo:
+            _a_stderr(f'no se pudieron cerrar errores ({data[0]}): {fallo!r}')
+            return 0
+
+    # ── Resumen ──────────────────────────────────────────────────────────
+    def resumen(self) -> str:
+        return f'ejecución {self.id}: {self.errores} errores registrados'
+
+
+def _truncar(texto):
+    return texto[:_MAX_CARACTERES] if texto is not None else None
+
+
+def _a_stderr(texto: str) -> None:
+    try:
+        print(f'[registro_errores] {texto}', file=sys.stderr, flush=True)
+    except Exception:
+        pass

@@ -147,8 +147,12 @@ def unir_chunks(chunks: list[str]) -> list[str]:
 
 # Entrada de índice: título corto, puntos guía y número de página. Un tramo
 # de índice son 5 o más entradas seguidas.
+# Cada entrada es atómica — (?=(…))\1, equivalente portable de (?>…): sin
+# ello el prefijo y los puntos guía se reparten los mismos puntos de muchas
+# formas y, si faltan entradas para llegar a 5 (p. ej. una tabla de criterios
+# "Plan....6 puntos"), el backtracking es catastrófico (minutos por texto).
 _ENTRADA_INDICE = r"[^\n]{0,160}?(?:\.\s?){4,}\s*\d+"
-_INDICE_RE = re.compile(rf"(?:{_ENTRADA_INDICE}\s*){{5,}}")
+_INDICE_RE = re.compile(rf"(?:(?=({_ENTRADA_INDICE}))\1\s*){{5,}}")
 _CABECERA_RE = re.compile(
     r"BOLET[IÍ]N OFICIAL DE(?:L|\sLA)?(?:\s+[A-ZÁÉÍÓÚÑ'’]{2,}){1,4}"
     r"|LEGISLACI[OÓ]N CONSOLIDADA"

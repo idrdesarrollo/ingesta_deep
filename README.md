@@ -20,13 +20,14 @@ de la búsqueda semántica / RAG que consumen otros proyectos.
 5. [Configuración (.env)](#configuración-env)
 6. [Base de datos](#base-de-datos)
 7. [Ejecución de las tareas](#ejecución-de-las-tareas)
-8. [Programación diaria](#programación-diaria)
-9. [Motor de scoring V1–V9](#motor-de-scoring-v1v9)
-10. [V9: historial desacoplado de la ingesta](#v9-historial-desacoplado-de-la-ingesta)
-11. [Embeddings (BGE-M3)](#embeddings-bge-m3)
-12. [Búsqueda semántica y RAG](#búsqueda-semántica-y-rag)
-13. [Estructura del proyecto](#estructura-del-proyecto)
-14. [Buenas prácticas y trampas conocidas](#buenas-prácticas-y-trampas-conocidas)
+8. [Errores y reproceso](#errores-y-reproceso)
+9. [Programación diaria](#programación-diaria)
+10. [Motor de scoring V1–V9](#motor-de-scoring-v1v9)
+11. [V9: historial desacoplado de la ingesta](#v9-historial-desacoplado-de-la-ingesta)
+12. [Embeddings (BGE-M3)](#embeddings-bge-m3)
+13. [Búsqueda semántica y RAG](#búsqueda-semántica-y-rag)
+14. [Estructura del proyecto](#estructura-del-proyecto)
+15. [Buenas prácticas y trampas conocidas](#buenas-prácticas-y-trampas-conocidas)
 
 ---
 
@@ -37,12 +38,13 @@ rápido.
 
 | Incluido | Fuera de alcance (otro proyecto) |
 |---|---|
-| Ingesta desde la API BDNS | Troceado de PDF / escribir `documento_chunks` |
-| UPSERT en PostgreSQL | Recuperación híbrida y reranking |
-| Scoring V1–V9 por reglas (offline) | Embeddings de fragmentos |
-| Embedding BGE-M3 de cada convocatoria | PDF / OCR (pymupdf, pytesseract) |
-| Resolución diferida del historial V9 | LLM en la ingesta diaria |
-| Estandarización manual con LLM (lee `documento_chunks`) | API HTTP y frontend |
+| Ingesta desde la API BDNS | Recuperación híbrida y reranking |
+| UPSERT en PostgreSQL | LLM en la ingesta diaria |
+| Scoring V1–V9 por reglas (offline) | API HTTP y frontend |
+| Embedding BGE-M3 de cada convocatoria | PDF / OCR en el `.venv` del robot |
+| Resolución diferida del historial V9 | |
+| Estandarización manual con LLM (lee `documento_chunks`) | |
+| Ingesta de documentos → `documento_chunks` (`ingest_documentos.py`, **solo en docker**) | |
 
 ---
 
@@ -114,8 +116,9 @@ Todas las credenciales van por variables de entorno, cargadas desde `.env`
 
 | Variable | Uso | Por defecto |
 |---|---|---|
-| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Conexión del robot (`keywords/db.py`) | `oceano_azul`, `postgres`, —, `localhost`, `5432` |
-| `OCEANO_DSN` | DSN completo para los scripts de `scripts/` | — |
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Conexión del robot y de la ingesta de documentos (`keywords/db.py`) | `oceano_azul`, `postgres`, —, `localhost`, `5432` |
+| `DB_SSLMODE` | `sslmode` de libpq (opcional; p. ej. `require`) | sin definir → `prefer` |
+| `OCEANO_DSN` | DSN completo para los scripts de `scripts/` (la ingesta de documentos ya no lo usa) | — |
 | `BGE_MODEL` | Modelo de embeddings | `BAAI/bge-m3` |
 | `HF_TOKEN` | Token de Hugging Face (opcional) | — |
 | `BACKFILL_BATCH` | Filas por lote en el backfill de embeddings | `128` |
@@ -124,6 +127,7 @@ Todas las credenciales van por variables de entorno, cargadas desde `.env`
 | `LLM_BASE_URL` | API compatible con OpenAI | `https://openrouter.ai/api/v1` |
 | `LLM_MODELO` | Modelo de la estandarización | `deepseek/deepseek-v4.1-flash` |
 | `ESTANDARIZACION_MAX_CARACTERES` | Tope de texto enviado (10.000–1.000.000) | `240000` |
+| `ESTANDARIZACION_NIVELES` | Niveles de scoring que entran en `--pendientes` (separados por comas) | `azul,oportunidad` |
 
 **Nunca** commitear `.env`, credenciales ni el DSN.
 
@@ -139,7 +143,8 @@ Tablas principales:
 | `documentos` | Documentos adjuntos de cada convocatoria (UPSERT por `convocatoria_id, url`) |
 | `scoring_results` | V1–V9, `score_raw`, `score_pct`, nivel, `pesos_snapshot`, `v9_estado` |
 | `historial_cache` | Caché de historial V9 por órgano + título normalizado (TTL 30 días) |
-| `convocatoria_estandarizacion` | Ficha JSON v1 por convocatoria (LLM) con trazabilidad: versiones, modelo, `hash_texto`, estado, tokens y coste (migración 009) |
+| `errores_procesamiento` | Una fila por error del robot: etapa, tarea, `ejecucion_id`, convocatoria/documento, tipo, estado HTTP, mensaje, traza, contexto y estado `pendiente`/`resuelto`/`descartado` (migración 010; ver [Errores y reproceso](#errores-y-reproceso)) |
+| `convocatoria_estandarizacion` | Ficha JSON v2 (`schema_version` 2.0) por convocatoria (LLM) con trazabilidad: versiones, modelo, `hash_texto`, estado, tokens y coste (migración 009) |
 | `scoring_config` | Pesos y umbrales activos (este repo solo los **lee**) |
 | `feedback`, `learning_runs` | Aprendizaje supervisado (sin productor en este repo) |
 
@@ -157,25 +162,147 @@ Cada tarea es un script independiente; se lanza desde la raíz del proyecto:
 | Traer todas las convocatorias | `python convocatorias.py` | Carga histórica completa |
 | Traer convocatorias por fecha | `python convocatoriasFecha.py --desde 01/09/2026 --hasta 15/09/2026` | Rango concreto (`dd/mm/aaaa`) |
 | Traer convocatorias recientes | `python convRecientes.py` | **Ejecución diaria** (D-1; solo inserta las nuevas) |
-| Actualizar convocatorias | `python updateConvoca.py` | Cierra las abiertas con plazo vencido (sin red) |
+| Actualizar convocatorias | `python updateConvoca.py` | Recalcula el estado de las abiertas y pendientes por sus fechas: abre las pendientes que empiezan y cierra las vencidas (sin red) |
 | Actualizar información | `python updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS |
 | Resolver historial V9 | `python resolverHistorial.py` | Calcula V9 por lotes (horario propio) |
+| Reprocesar errores | `python reprocesarErrores.py [--dry-run] [--codigo C] [--limite N] [--max-intentos N]` | Vuelve a pedir a BDNS las convocatorias con errores pendientes (ver [Errores y reproceso](#errores-y-reproceso)) |
 | Estandarizar convocatorias | `python estandarizarConvocatorias.py --codigo 931851 --prueba` | **Manual**: ficha JSON con LLM de una convocatoria |
-| | `python estandarizarConvocatorias.py --pendientes --limite 20` | **Manual**: lote de pendientes (`--forzar`, `--prueba` opcionales) |
+| | `python estandarizarConvocatorias.py --pendientes --limite 20` | **Manual**: lote de pendientes (`--forzar`, `--prueba`, `--fecha-analisis AAAA-MM-DD` opcionales) |
+| Ingesta de documentos | `docker compose run --rm ingesta` | Descarga, OCR, troceado y embedding de los documentos de las abiertas → `documento_chunks`. Corre en **docker con GPU**, no en el `.venv` (ver abajo). `-e MAX_DOCS=20` para una prueba corta |
+| Proceso completo | `ejecutar_ingesta.bat` | Ejecuta en orden `convRecientes`, `updateConvoca`, `resolverHistorial`, la ingesta de documentos y la estandarización de pendientes (`--sin-pausa` para el Programador de tareas) |
 
 (`python` = `.venv\Scripts\python.exe`, o activar antes el entorno.)
 
 La estandarización no tiene horario: necesita la migración 009 y la tabla
-`documento_chunks` (la genera el proceso externo de ingesta de documentos).
+`documento_chunks` (la genera `ingest_documentos.py`).
+
+**Ingesta de documentos en docker.** `ingest_documentos.py` necesita PyMuPDF,
+OCR (docTR/Tesseract) y torch con CUDA, que el `.venv` del robot no instala a
+propósito. Su imagen es `docker/Dockerfile.ingesta` (dependencias congeladas en
+`docker/requirements-ingesta.txt`) y su servicio `ingesta` está en
+`docker-compose.yml`, que lee las `DB_*` del `.env`. La primera vez:
+`docker compose build ingesta`. Usa el volumen externo `oceano-data_hf_cache`,
+donde ya están descargados BGE-M3 y docTR. En una máquina nueva, créalo antes:
+`docker volume create oceano-data_hf_cache`.
 `--prueba` no escribe en la base y deja `output/estandarizacion/<codigo>/entrada.json`
 y `ficha.json`; cada ejecución deja `output/estandarizacion/resumen.json`.
+
+La ficha sigue el esquema del prompt de extracción de la plataforma IDR
+(`prompts/estandarizacion_v2.md`, `schema_version` 2.0): órgano convocante,
+publicación, ámbito con códigos INE, procedimiento, presupuesto, cuantía,
+líneas, beneficiarios, `criterios_elegibilidad` (catálogo cerrado de campos y
+cita literal comprobada), unidad familiar, gastos, plazos, tramitación,
+compatibilidad, recursos, `alertas_calidad` y `confianza` por bloque. Una ficha
+por convocatoria BDNS (las líneas internas van en `lineas`).
+`plazos.estado_a_fecha_analisis` y los días restantes son una **foto a
+`fecha_analisis`** (hoy o `--fecha-analisis`): la fecha no vuelve pendiente
+una convocatoria; para refrescarla, `--forzar`. Quien lea la ficha (la
+plataforma IDR) debe usar los nombres de bloque v2.
 Evaluación contra un golden set, sin base de datos:
 `python scripts/evaluar_estandarizacion.py --conjunto <dir> [--proveedor simulado]`.
+
+**Piloto de scoring con modelo local** (`scripts/piloto_scoring_tev.py`, manual):
+puntúa V1, V4, V5, V6, V7 y V8 con un modelo de decisión de Ollama (por
+defecto `tev1:4b`) sobre una muestra estratificada por nivel y lo compara con
+las reglas. V2, V3 y V9 se quedan con reglas. Es **solo lectura**: no escribe en
+la base. Requiere Ollama en marcha con el modelo descargado.
+
+```bash
+python scripts/piloto_scoring_tev.py [--n 100] [--semilla piloto] [--modelo tev1:4b] [--ollama-url http://localhost:11434]
+python scripts/piloto_scoring_tev.py --evaluar output/piloto_scoring_tev/piloto_<fecha>.csv
+```
+
+El primero deja un CSV (`;`, para Excel) en `output/piloto_scoring_tev/` con la
+nota y la confianza de cada criterio, y una columna `nivel_analista` vacía.
+Cuando un analista la rellena (`azul`, `oportunidad`, `revisar` o
+`descartar`), `--evaluar` compara el acierto de reglas y del modelo, sin base
+de datos ni Ollama.
 
 Pruebas: `python -m unittest discover -s tests` (sin base, sin red).
 
 Cada tarea abre y cierra su propia conexión. Todas son **idempotentes**: se
 pueden relanzar sin duplicar datos.
+
+---
+
+## Errores y reproceso
+
+Cada error del robot queda en la tabla `errores_procesamiento` (migración 010),
+una fila por ocurrencia. Lo escribe solo `keywords/registro_errores.py`, y
+**registrar nunca interrumpe**: si la base de datos no responde, el error sale
+por `stderr` y la tarea sigue. Cada tarea termina imprimiendo su
+`ejecucion_id` y cuántos errores registró
+(`ejecución 3f2c…: 2 errores registrados`).
+
+| Etapa | Dónde | Se reprocesa |
+|---|---|---|
+| `descarga` | Detalle de BDNS: estado HTTP ≠ 200/204 o sin red en los 5 intentos | Sí |
+| `upsert` | Fechas, órgano, catálogos, UPSERT o documentos | Sí |
+| `scoring`, `embedding` | `scorer` / `embedder` (el UPSERT ya está guardado) | Sí |
+| `documento` | `ingest_documentos.py`: descarga, extracción/OCR o sin texto | Lo reintenta la ingesta (tope 3) |
+| `listado` | Página de `/convocatorias/busqueda` | No: relanzar `convocatoriasFecha.py` |
+| `cierre` | `updateConvoca.py` / `updateInfo.py` al cerrar | No |
+| `historial_v9` | `resolverHistorial.py` | No (tiene su propio reintento) |
+
+Una convocatoria defectuosa ya no corta la carga: se registra y se sigue con la
+siguiente. `updateInfo.py` solo cierra convocatorias cuando BDNS dice que no
+existen (204) o no son canónicas; si BDNS falla, no toca su estado.
+
+**`reprocesarErrores.py`** vuelve a pedir a BDNS cada convocatoria con errores
+pendientes de `descarga`, `upsert`, `scoring` o `embedding` (agrupadas por
+`codigo_bdns`, las de error más antiguo primero) y rehace UPSERT, scoring y
+embedding por el mismo camino que la carga. Si sale bien, sus errores pasan a
+`resuelto`; si BDNS dice que ya no existe o no es canónica, a `descartado`.
+
+```bash
+python reprocesarErrores.py --dry-run          # qué se reprocesaría, sin BDNS ni escrituras
+python reprocesarErrores.py                    # hasta 200 convocatorias
+python reprocesarErrores.py --codigo 123456    # solo esa (sin tope de intentos)
+```
+
+| Opción | Por defecto | Qué hace |
+|---|---|---|
+| `--codigo C` | — | Reprocesa solo esa convocatoria (`codigo_bdns`); no aplica `--max-intentos` |
+| `--limite N` | `200` | Máximo de convocatorias por ejecución |
+| `--max-intentos N` | `3` | Omite las convocatorias con ya N errores pendientes del propio reproceso |
+| `--dry-run` | — | Lista lo que se reprocesaría sin llamar a BDNS ni escribir nada |
+
+Cuándo usarlo: después de una carga con errores (p. ej. BDNS caído un rato), o
+antes de la carga completa para dejar limpia la cola. Espera 0,5 s entre
+convocatorias. El resumen cuenta reprocesadas, resueltas, con error,
+`no_existe`, `no_canonica` y omitidas por intentos, y lista lo que **no**
+reprocesa solo: los errores de `listado` (con sus fechas, para relanzar
+`convocatoriasFecha.py`) y los documentos agotados.
+
+**Documentos.** La ingesta registra cada documento que falla (con el estado
+HTTP si lo hay) y deja de intentarlo cuando acumula 3 errores pendientes o
+tiene uno descartado. Al procesarlo bien, sus errores pasan a `resuelto`. El
+reproceso también vuelve a pedir las convocatorias con errores de documento:
+si BDNS ya no lista el documento, se borra y su error pasa a `descartado`; si
+lo sigue listando, el error sigue pendiente para la ingesta. Para volver a
+intentar a mano un documento agotado (sin borrar la traza):
+
+```sql
+UPDATE errores_procesamiento
+SET estado = 'resuelto', cerrado_at = NOW(), cerrado_por_ejecucion = NULL  -- cierre manual
+WHERE etapa = 'documento' AND estado = 'pendiente' AND documento_id = <id>;
+```
+
+Consultas útiles:
+
+```sql
+-- Errores de una ejecución (el id que imprime cada tarea)
+SELECT etapa, codigo_bdns, tipo_error, http_status, mensaje
+FROM errores_procesamiento WHERE ejecucion_id = '<uuid>' ORDER BY id;
+
+-- Pendientes por etapa
+SELECT etapa, count(*) FROM errores_procesamiento
+WHERE estado = 'pendiente' GROUP BY etapa ORDER BY 2 DESC;
+```
+
+**Orden de despliegue:** migración 010 primero, código después. Sin la tabla,
+las tareas del `.venv` siguen funcionando (el registro falla por `stderr`),
+pero `ingest_documentos.py` la consulta al seleccionar y no procesa nada.
 
 ---
 
@@ -306,8 +433,9 @@ CREATE INDEX IF NOT EXISTS idx_conv_embedding
 
 Este robot deja preparada la **capa de recuperación a nivel convocatoria**:
 vectores BGE-M3 normalizados con índice HNSW y un índice de texto completo en
-español (`to_tsvector('spanish', descripcion)`). La recuperación híbrida, el
-reranking, el troceado de documentos y la generación con LLM viven en otro
+español (`to_tsvector('spanish', descripcion)`). Los fragmentos de
+documentos (`documento_chunks`) los genera `ingest_documentos.py`, en docker.
+La recuperación híbrida, el reranking y la generación con LLM viven en otro
 proyecto, que consume estas tablas.
 
 Para consultar, la pregunta se codifica **con el mismo modelo y normalizada**:
@@ -351,9 +479,13 @@ convocatoriasFecha.py       Tarea: traer por rango de fechas (--desde / --hasta)
 updateConvoca.py            Tarea: cerrar convocatorias vencidas
 updateInfo.py               Tarea: refrescar abiertas contra BDNS
 resolverHistorial.py        Tarea: resolver V9 por lotes
+reprocesarErrores.py        Tarea: reprocesar convocatorias con errores pendientes
+ingest_documentos.py        Ingesta de documentos → documento_chunks (docker con GPU)
 estandarizarConvocatorias.py Tarea manual: ficha JSON estandarizada con LLM
 keywords/
-  db.py                     Conexión PostgreSQL (psycopg2, autocommit, filas DictRow) + .env
+  db.py                     Conexión PostgreSQL (psycopg2, autocommit, filas DictRow) + .env;
+                            conectar_transaccional() para la ingesta de documentos
+  registro_errores.py       Registro de errores en errores_procesamiento (nunca lanza)
   listar_convocatorias.py   Cliente de la API BDNS (paginación)
   datBBDD.py                UPSERT; orquesta scoring + embedding (databaseInsert)
   get_organo.py             Catálogo de órganos BDNS (DataFrame cacheado)
@@ -363,7 +495,7 @@ keywords/
   embedder.py               Embedding BGE-M3
   format_str.py             Utilidades de texto
   preprocesado_texto.py     Estandarización: limpieza determinista del texto (sin BD ni red)
-  ficha_estandarizada.py    Estandarización: esquema Pydantic de la ficha v1, citas y estado
+  ficha_estandarizada.py    Estandarización: esquema Pydantic de la ficha v2, citas y estado
   llm_estandarizador.py     Estandarización: cliente OpenRouter + modo simulado (único código con LLM)
   estandarizacion.py        Estandarización: consultas, pendientes, bucle y guardado
 variables/variables_.py     Catálogos (reglamentos, finalidades, instrumentos…)
@@ -372,6 +504,7 @@ scripts/
   backfill_embeddings.py    Backfill masivo de embeddings (GPU, fuera del robot)
   backfill_id_bdns_nivel3.py Backfill de organos.id_bdns_nivel3 (idempotente)
   evaluar_estandarizacion.py Evaluación campo a campo contra un golden set (sin BD)
+  piloto_scoring_tev.py     Piloto: scoring con modelo local (Ollama) frente a reglas (solo lectura)
 tests/                      Pruebas unittest (sin BD ni red) y mini golden set sintético
 migrations/                 Cambios de esquema numerados y transaccionales
 schema_init.sql             Esquema completo (estado final)
@@ -394,6 +527,9 @@ API usada: `https://www.infosubvenciones.es/bdnstrans/api`
 - **El modelo de embeddings no se carga por fila** (singleton).
 - **`convRecientes.py` no actualiza** convocatorias existentes; eso lo hace
   `updateInfo.py`.
+- **Solo `keywords/registro_errores.py` escribe en `errores_procesamiento`.**
+  `scorer` y `embedder` propagan sus excepciones; las registra
+  `datBBDD.databaseInsert`. Una llamada nueva a ellos debe capturarlas.
 - Antes de modificar el esquema: preguntar, crear migración y actualizar
   `schema_init.sql`. Antes de una migración o backfill: **`pg_dump`**.
 - Trabajar en rama de git; nunca commitear credenciales.

@@ -39,6 +39,44 @@ El prompt SHALL instruir al LLM, además de lo ya exigido, a:
 
 ## MODIFIED Requirements
 
+### Requirement: Guardado y trazabilidad
+Cada estandarización SHALL guardarse en la tabla `convocatoria_estandarizacion`, una fila por convocatoria (clave `convocatoria_id`, con `ON DELETE CASCADE` desde `convocatorias`). La tabla SHALL crearse con la migración `migrations/009_convocatoria_estandarizacion.sql` y reflejarse en `schema_init.sql`. Cada fila SHALL contener:
+- la ficha (`datos`, JSONB);
+- `schema_version`, `version_prompt` y `modelo`;
+- `hash_texto`: SHA-256 de la serialización canónica de los hechos de BDNS más el texto enviado;
+- `estado`:
+  - `ok`;
+  - `revision`, si hay citas no verificadas o confianza `baja` en algún bloque clave para el matching: `beneficiarios`, `criterios_elegibilidad`, `ambito_geografico` o `plazos` (la confianza baja en los demás bloques no cambia el estado);
+  - `error`, si el LLM falló, con `error` en texto;
+- `documentos_usados`: ids de los documentos enviados;
+- `caracteres_enviados`, `tokens_entrada`, `tokens_salida` y `coste`;
+- `created_at` y `updated_at`.
+
+Volver a estandarizar SHALL actualizar la misma fila con `INSERT … ON CONFLICT (convocatoria_id) DO UPDATE`, confirmando cada convocatoria al terminarla. Una convocatoria se considera **pendiente** cuando no tiene fila, cuando su estado es `error`, o cuando su `hash_texto`, su `schema_version` o su `version_prompt` difieren de los actuales.
+
+Si el LLM falla en una convocatoria, SHALL guardarse el estado `error` conservando la ficha anterior si existía, y la tarea SHALL seguir con la siguiente.
+
+#### Scenario: Reejecución sin cambios
+- **WHEN** se ejecuta "Pendientes" dos veces seguidas sin cambios en los documentos
+- **THEN** la segunda ejecución no llama al LLM para las convocatorias en `ok` o `revision`
+
+#### Scenario: Texto nuevo
+- **WHEN** se trocea un documento nuevo de una convocatoria ya estandarizada y cambia el texto enviado
+- **THEN** la convocatoria vuelve a ser pendiente y la siguiente ejecución actualiza su fila
+
+#### Scenario: Fallo del LLM en una del lote
+- **WHEN** el LLM falla dos veces con la tercera convocatoria de un lote de cinco
+- **THEN** esa fila queda en `error` con el mensaje, las otras cuatro se guardan y el resumen cuenta un error
+
+#### Scenario: Confianza baja en un bloque no clave
+- **WHEN** todas las citas se verifican y solo `sectores_cnae` y `compatibilidad` tienen confianza `baja`
+- **THEN** el estado es `ok`
+
+#### Scenario: Confianza baja en un bloque clave
+- **WHEN** todas las citas se verifican y `beneficiarios` tiene confianza `baja`
+- **THEN** el estado es `revision`
+
+
 ### Requirement: Datos de BDNS como hechos y línea concreta
 El prompt SHALL incluir, como hechos conocidos y separados del documento:
 - `codigo_bdns` y la `descripcion` de BDNS;
@@ -65,7 +103,7 @@ La ficha SHALL validarse contra un esquema versionado con `schema_version = "2.0
 - `organo_convocante`: `nombre`, `tipo_administracion` (`estatal` | `comunidad_autonoma` | `entidad_local` | `universidad_publica` | `organismo_autonomo` | `fundacion_publica` | `otro`), `nivel` (`estatal` | `autonomico` | `local` | `otros_organismos_publicos` | `europeo`), `organo_gestor`, `organo_resolutor`, `cofinanciador`, `firmante`;
 - `publicacion_oficial`: diario, número, disposición y fechas de publicación, firma y efectos;
 - `ambito_geografico`: `pais` (`"ES"`), CCAA y provincias como listas con código INE y nombre, municipios y `restriccion` en texto;
-- `tipo_ayuda` (snake_case), `instrumento` (`subvencion_dineraria` | `subvencion_dineraria_previa_justificacion` | `subvencion_dineraria_pago_fraccionado` | `prestamo` | `garantia` | `especie` | `otro`), `sector` (lista snake_case), `sectores_cnae` (CNAE incluidos y excluidos con formato `NN`, `NN.N` o `NN.NN`) y `finalidad`;
+- `tipo_ayuda` (snake_case), `instrumento` (`subvencion_dineraria` | `subvencion_dineraria_previa_justificacion` | `subvencion_dineraria_pago_fraccionado` | `prestamo` | `garantia` | `especie` | `otro`), `sector` (lista snake_case), `sectores_cnae` (CNAE-2025 incluidos y excluidos: letra de sección `A`–`V` o código numérico `NN`, `NN.N` o `NN.NN`) y `finalidad`;
 - `procedimiento_concesion`: `tipo` (`concurrencia_competitiva` | `concurrencia_competitiva_no_concurso` | `concesion_directa` | `orden_de_llegada` | `otro`), descripción, órgano de selección, criterios de valoración con puntuación máxima y `prorrateo`;
 - `presupuesto`: total, aplicación presupuestaria, `ejercicios` (año, importe, tipo de crédito `pago` | `compromiso` | nulo, importes de minimis y no minimis), `ampliable` y `subtopes_globales`;
 - `cuantia`: `tipo_calculo` (`importe_fijo` | `porcentaje_gasto` | `coste_real` | `mixto` | `otro`), importe mínimo y máximo por beneficiario, porcentaje máximo, `tramos` (condición, porcentaje, importe), `exclusiones` y `notas`;
@@ -81,7 +119,7 @@ La ficha SHALL validarse contra un esquema versionado con `schema_version = "2.0
 - `compatibilidad`: `regimen` (`minimis` | `exencion_rgec` | `notificada` | `no_ayuda_estado` | nulo), `compatible_misma_finalidad`, `limite` y `regimen_minimis` (texto con la referencia al reglamento);
 - `recursos`: tipo (`reposicion` | `alzada` | `contencioso`), plazo en meses, órgano y contra qué (`convocatoria` | `resolucion`);
 - `tags_matching` (snake_case: perfil, sector, territorio, tipo de persona, colectivo), `alertas_calidad`;
-- `confianza`: `alta` | `media` | `baja` para cada uno de los bloques `organo_convocante`, `ambito_geografico`, `beneficiarios`, `criterios_elegibilidad`, `unidad_familiar`, `sectores_cnae`, `presupuesto`, `cuantia`, `plazos`, `procedimiento_concesion`, `compatibilidad` y `tramitacion` (presentación, documentación, pago, justificación, recursos y publicidad).
+- `confianza`: `alta` | `media` | `baja` para cada uno de los bloques `organo_convocante`, `ambito_geografico`, `beneficiarios`, `criterios_elegibilidad`, `unidad_familiar`, `sectores_cnae`, `presupuesto`, `cuantia`, `plazos`, `procedimiento_concesion`, `compatibilidad` y `tramitacion` (presentación, documentación, pago, justificación, recursos y publicidad). La confianza mide lo claro que es el texto: `baja` SHALL reservarse para información ambigua, contradictoria o dudosa; un dato que el documento no trae SHALL ir a nulo o a lista vacía con confianza `alta` en ese bloque (la ausencia relevante va en `alertas_calidad`).
 
 Cada regla de `criterios_elegibilidad` SHALL tener:
 - `id`, con prefijo `E` (general o administrativo), `A` (académico), `R` (renta), `P` (patrimonio), `T` (territorial), `S` (sector o actividad), `D` (dimensión de la empresa) o `F` (temporal), seguido de un número;
@@ -103,6 +141,14 @@ Los importes SHALL ser números en euros y los porcentajes números de 0 a 100. 
 
 #### Scenario: Regla sin cita
 - **WHEN** el LLM devuelve una regla de elegibilidad sin `cita`
+- **THEN** la respuesta no valida y se reintenta una vez
+
+#### Scenario: Sector CNAE por sección
+- **WHEN** el texto o los hechos BDNS solo indican la sección "C - Industria manufacturera"
+- **THEN** la ficha valida con `sectores_cnae.incluidos = ["C"]`
+
+#### Scenario: Código CNAE mal formado
+- **WHEN** el LLM devuelve `sectores_cnae.incluidos = ["C10"]` o `["W"]`
 - **THEN** la respuesta no valida y se reintenta una vez
 
 #### Scenario: Porcentaje fuera de rango

@@ -6,6 +6,7 @@ llama al LLM y escribe solo en convocatoria_estandarizacion.
 Uso:
     python estandarizarConvocatorias.py --codigo 931851 --prueba
     python estandarizarConvocatorias.py --pendientes [--limite 20] [--forzar] [--prueba]
+    [--fecha-analisis AAAA-MM-DD]   fecha del estado a fecha de análisis (defecto: hoy)
 
 --prueba no escribe en la base: deja output/estandarizacion/<codigo_bdns>/
 entrada.json y ficha.json. Siempre se escribe output/estandarizacion/resumen.json.
@@ -28,17 +29,21 @@ def leer_argumentos(argv=None) -> dict:
     modo = parser.add_mutually_exclusive_group(required=True)
     modo.add_argument("--codigo", help="código BDNS de una convocatoria")
     modo.add_argument("--pendientes", action="store_true",
-                      help="convocatorias abiertas para PYME o gran empresa pendientes")
+                      help="pendientes abiertas para PYME o gran empresa con nivel de scoring "
+                           "en ESTANDARIZACION_NIVELES (defecto: azul,oportunidad)")
     parser.add_argument("--limite", type=int, default=estandarizacion.LIMITE_DEFECTO,
                         help="máximo de convocatorias enviadas al LLM (1-1000, defecto 20)")
     parser.add_argument("--forzar", action="store_true",
                         help="procesa aunque no esté pendiente")
     parser.add_argument("--prueba", action="store_true",
                         help="no escribe en la base; deja entrada.json y ficha.json en output/")
+    parser.add_argument("--fecha-analisis", metavar="AAAA-MM-DD",
+                        help="fecha para el estado y los días restantes (defecto: hoy)")
     args = parser.parse_args(argv)
     return {"modo": "pendientes" if args.pendientes else "una",
             "codigo_bdns": args.codigo, "limite": args.limite,
-            "forzar": args.forzar, "prueba": args.prueba}
+            "forzar": args.forzar, "prueba": args.prueba,
+            "fecha_analisis": args.fecha_analisis}
 
 
 def main(argv=None) -> int:
@@ -56,6 +61,7 @@ def main(argv=None) -> int:
             db, opciones,
             llm=functools.partial(llm_estandarizador.estandarizar, config),
             tope=config.max_caracteres,
+            niveles=config.niveles,
             dir_salida=DIR_SALIDA,
         )
     except (estandarizacion.TablaFaltante, estandarizacion.OpcionesInvalidas) as e:
