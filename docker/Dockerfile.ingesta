@@ -23,6 +23,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Solo el código que usa la ingesta (ver también .dockerignore): el script, la
 # conexión (mismas DB_* que el robot) y el registro de errores.
 COPY ingest_documentos.py ./
-COPY keywords/db.py keywords/registro_errores.py ./keywords/
+COPY keywords/bloques.py keywords/db.py keywords/registro_errores.py ./keywords/
 
 CMD ["python", "ingest_documentos.py"]

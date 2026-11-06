@@ -5,6 +5,11 @@ Por cada documento de una convocatoria ABIERTA todavía sin procesar:
     descargar PDF -> extraer texto (OCR si está escaneado) -> trocear por
     secciones/tamaño -> embeber cada fragmento con BGE-M3 -> insertar.
 
+Bloque de la ficha (keywords/bloques.py): cada fragmento cuyo título está
+dentro de su propio texto se guarda con el bloque de sus reglas
+(bloque_origen='titulo'). El resto queda con bloque NULL y lo clasifica con el
+LLM el paso clasificarBloques.py de ejecutar_ingesta.bat.
+
 Es idempotente y reanudable: salta los documentos que ya tienen fragmentos,
 y hace commit por documento (si se corta, continúa por el siguiente).
 
@@ -42,6 +47,7 @@ import sys
 import requests
 from psycopg2.extras import execute_batch
 
+from keywords.bloques import VERSION_TITULO, bloque_por_titulo, es_titulo, titulo_limpio
 from keywords.db import conectar, conectar_transaccional
 from keywords.registro_errores import MAX_INTENTOS_DOCUMENTO, Ejecucion
 
@@ -56,11 +62,7 @@ OVERLAP    = int(os.environ.get("CHUNK_OVERLAP", "200"))  # solapamiento entre f
 # de la consulta en procesar() (p.ej. añadir nivel_scoring IN ('azul','oportunidad')).
 
 _HEADERS   = {"User-Agent": "oceano-azul-ingest/1.0"}
-_RE_SECCION = re.compile(
-    r'^\s*((?:art[íi]culo|base|anexo|disposici[óo]n|cap[íi]tulo|secci[óo]n|apartado)\s+[\w.ºª°]+'
-    r'|\d{1,2}[\.\-]\s+[A-ZÁÉÍÓÚ])',
-    re.IGNORECASE,
-)
+
 
 
 # --- Descarga y extracción ---------------------------------------------------
@@ -183,24 +185,36 @@ def _split_largo(p: str, max_chars: int) -> list:
 
 
 def trocear(texto: str, max_chars: int = MAX_CHARS, overlap: int = OVERLAP) -> list:
-    """Devuelve [(seccion, texto_fragmento), ...] respetando párrafos, tamaño y solapamiento."""
-    texto = _limpiar(texto)
-    parrafos = []
-    for linea in texto.split("\n"):
-        linea = linea.strip()
-        if linea:
-            parrafos.extend(_split_largo(linea, max_chars))
+    """Devuelve [(seccion, texto_fragmento), ...].
 
-    chunks, seccion_actual, buffer = [], None, ""
-    for p in parrafos:
-        if _RE_SECCION.match(p):
-            seccion_actual = p[:80]                     # etiqueta de sección (recortada)
-        if buffer and len(buffer) + len(p) + 1 > max_chars:
-            chunks.append((seccion_actual, buffer.strip()))
-            buffer = buffer[-overlap:]                  # solapamiento para no cortar ideas
-        buffer += (" " if buffer else "") + p
-    if buffer.strip():
-        chunks.append((seccion_actual, buffer.strip()))
+    Cada título real (es_titulo) abre un fragmento nuevo, sin solapamiento con
+    la sección anterior, y `seccion` es su título limpio. Una sección más larga
+    que max_chars se parte por párrafos con `overlap` caracteres de
+    solapamiento, y sus fragmentos heredan el título. Títulos seguidos sin
+    texto entre medias («CAPÍTULO I» + «Artículo 1. Objeto») van al mismo
+    fragmento, con el último como sección. Antes del primer título, None."""
+    texto = _limpiar(texto)
+    chunks, seccion, buffer, solo_titulos = [], None, "", True
+
+    def cerrar():
+        if buffer.strip():
+            chunks.append((seccion, buffer.strip()))
+
+    lineas = [l.strip() for l in texto.split("\n") if l.strip()]
+    for i, linea in enumerate(lineas):
+        if es_titulo(linea, lineas[i + 1] if i + 1 < len(lineas) else None):
+            if not solo_titulos:                        # cierra la sección anterior...
+                cerrar()
+                buffer = ""
+            seccion, solo_titulos = titulo_limpio(linea), True   # ...antes de cambiar de título
+        else:
+            solo_titulos = False
+        for p in _split_largo(linea, max_chars):
+            if buffer and len(buffer) + len(p) + 1 > max_chars:
+                cerrar()
+                buffer = buffer[-overlap:]              # solapamiento dentro de la sección
+            buffer += (" " if buffer else "") + p
+    cerrar()
     return chunks
 
 
@@ -227,9 +241,18 @@ SQL_SELECCION = """
 
 SQL_INSERT_CHUNK = (
     "INSERT INTO documento_chunks "
-    "(documento_id, convocatoria_id, orden, seccion, texto, n_tokens, embedding) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s)"
+    "(documento_id, convocatoria_id, orden, seccion, texto, n_tokens, embedding, "
+    "bloque, bloque_origen, bloque_version) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
+
+
+def _bloque(seccion, texto) -> tuple:
+    """(bloque, bloque_origen, bloque_version) por reglas, solo si el título está
+    dentro del fragmento; si no, (None, None, None): lo clasifica el paso
+    clasificarBloques.py de ejecutar_ingesta.bat con el LLM."""
+    bloque = bloque_por_titulo(seccion, texto)
+    return (bloque, "titulo", VERSION_TITULO) if bloque else (None, None, None)
 
 
 def consulta_seleccion(max_docs=MAX_DOCS):
@@ -268,7 +291,7 @@ def procesar_documento(conn, cur, fila, model, ejecucion, obtener=obtener_texto)
         vecs = model.encode(textos, normalize_embeddings=True,
                             show_progress_bar=False, batch_size=64)
         filas = [
-            (doc_id, conv_id, orden, seccion, txt, len(txt) // 4, vec)
+            (doc_id, conv_id, orden, seccion, txt, len(txt) // 4, vec) + _bloque(seccion, txt)
             for orden, ((seccion, txt), vec) in enumerate(zip(chunks, vecs))
         ]
         execute_batch(cur, SQL_INSERT_CHUNK, filas)

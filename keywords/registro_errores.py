@@ -16,6 +16,9 @@ Etapas (ver migrations/010_errores_procesamiento.sql):
   Las cierra cualquier tarea que vuelva a procesar la convocatoria.
 - documento: fallo de un PDF. Lo cierra la ingesta de documentos al
   procesarlo, o el borrado del documento (pasa a 'descartado').
+- bloque: fallo al clasificar un fragmento con el LLM (clasificarBloques.py;
+  contexto.chunk_id). Lo cierra la pasada que lo clasifica, o el borrado del
+  fragmento (pasa a 'descartado'). Necesita la migración 012.
 - no reprocesables: listado, cierre, historial_v9.
 
 Solo depende de la biblioteca estándar y de keywords/db.py: la imagen docker
@@ -144,6 +147,24 @@ class Ejecucion:
         return self._cerrar(
             _SQL_CERRAR + " AND e.etapa = 'historial_v9' AND e.convocatoria_id = %s RETURNING e.id",
             ('resuelto', self.id, convocatoria_id))
+
+    def resolver_bloques(self) -> int:
+        """Cierra los pendientes de 'bloque': 'resuelto' si el fragmento ya tiene
+        bloque, 'descartado' si ya no existe (se reprocesó su documento)."""
+        resueltos = self._cerrar(
+            _SQL_CERRAR + '''
+              AND e.etapa = 'bloque'
+              AND EXISTS (SELECT 1 FROM documento_chunks dc
+                          WHERE dc.id = (e.contexto->>'chunk_id')::bigint AND dc.bloque IS NOT NULL)
+              RETURNING e.id''',
+            ('resuelto', self.id))
+        return resueltos + self._cerrar(
+            _SQL_CERRAR + '''
+              AND e.etapa = 'bloque'
+              AND NOT EXISTS (SELECT 1 FROM documento_chunks dc
+                              WHERE dc.id = (e.contexto->>'chunk_id')::bigint)
+              RETURNING e.id''',
+            ('descartado', self.id))
 
     def _cerrar(self, sql: str, data: tuple) -> int:
         """Devuelve cuántos errores cerró (0 si el UPDATE falla: nunca lanza)."""

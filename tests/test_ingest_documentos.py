@@ -144,5 +144,90 @@ class SeleccionTest(unittest.TestCase):
             self.assertNotIn(modulo, sys.modules.get('ingest_documentos').__dict__)
 
 
+CUERPO = "Texto de las bases reguladoras de la convocatoria. " * 4    # ~200 caracteres
+
+
+class TrocearTest(unittest.TestCase):
+    def test_cada_titulo_abre_fragmento_con_su_propio_titulo(self):
+        # Antes, la sección se actualizaba antes de cerrar el fragmento: el
+        # texto del artículo 1 se guardaba con el título del artículo 2.
+        texto = (f"Artículo 1. Objeto\n{CUERPO}\nArtículo 2. Beneficiarios\n{CUERPO}\n"
+                 f"Article 3. Quantia\n{CUERPO}")
+        chunks = ingest.trocear(texto, max_chars=1800)
+        self.assertEqual([s for s, _ in chunks],
+                         ["Artículo 1. Objeto", "Artículo 2. Beneficiarios", "Article 3. Quantia"])
+        for seccion, txt in chunks:
+            self.assertTrue(txt.startswith(seccion))
+            self.assertEqual(txt.count("Art"), 1)       # sin solapamiento entre secciones
+
+    def test_cita_al_inicio_de_linea_no_cambia_la_seccion(self):
+        texto = (f"Artículo 4. Plazo de presentación\n{CUERPO}\n"
+                 "artículo 68.2 de la Ley 39/2015, de 1 de octubre, se le requerirá.\n"
+                 "Artículo 5 de la Ley 38/2003, General de Subvenciones.\n" + CUERPO)
+        chunks = ingest.trocear(texto)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0][0], "Artículo 4. Plazo de presentación")
+
+    def test_elemento_de_lista_largo_no_es_seccion(self):
+        item = ("1. Los solicitantes deberán presentar la solicitud en el plazo de un mes "
+                "desde la publicación del extracto en el diario oficial.")
+        chunks = ingest.trocear(f"Base 6. Solicitudes\n{item}\n{CUERPO}")
+        self.assertEqual([s for s, _ in chunks], ["Base 6. Solicitudes"])
+
+    def test_gallego_catalan_y_euskera(self):
+        texto = (f"Artigo 1. Obxecto\n{CUERPO}\nArticle 2. Persones beneficiàries\n{CUERPO}\n"
+                 f"3. artikulua. Onuradunak\n{CUERPO}")
+        self.assertEqual([s for s, _ in ingest.trocear(texto)],
+                         ["Artigo 1. Obxecto", "Article 2. Persones beneficiàries",
+                          "3. artikulua. Onuradunak"])
+
+    def test_seccion_larga_se_parte_y_hereda_el_titulo(self):
+        texto = "Artículo 7. Gastos subvencionables\n" + "\n".join([CUERPO] * 6)
+        chunks = ingest.trocear(texto, max_chars=500, overlap=50)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual({s for s, _ in chunks}, {"Artículo 7. Gastos subvencionables"})
+        self.assertTrue(all(len(t) <= 500 + 50 for _, t in chunks))
+
+    def test_titulos_seguidos_van_juntos_con_el_ultimo(self):
+        texto = f"Preámbulo sin título. {CUERPO}\nCAPÍTULO I\nArtículo 1. Objeto\n{CUERPO}"
+        chunks = ingest.trocear(texto)
+        self.assertEqual([s for s, _ in chunks], [None, "Artículo 1. Objeto"])
+        self.assertTrue(chunks[1][1].startswith("CAPÍTULO I Artículo 1. Objeto"))
+
+    def test_elemento_de_lista_partido_por_el_pdf_no_abre_seccion(self):
+        texto = (f"Base 7. Requisitos\n{CUERPO}\n3. Era berean, ezingo dira erakunde onuradun izan\n"
+                 f"izaera bereko dirulaguntzen edo laguntzen esparruan.\n{CUERPO}")
+        self.assertEqual([s for s, _ in ingest.trocear(texto)], ["Base 7. Requisitos"])
+
+
+class BloqueAlInsertarTest(unittest.TestCase):
+    def filas(self, texto):
+        capturadas = []
+        cur = mock.Mock()
+        with mock.patch.object(ingest, 'execute_batch',
+                               side_effect=lambda c, sql, f: capturadas.extend(f)), \
+             contextlib.redirect_stdout(io.StringIO()):
+            ingest.procesar_documento(mock.Mock(), cur, fila(1), Modelo(), mock.Mock(),
+                                      obtener=lambda url: texto)
+        return capturadas
+
+    def test_bloque_por_titulo_solo_con_el_titulo_dentro(self):
+        texto = f"Artículo 5. Beneficiarios\n" + "\n".join([CUERPO] * 12)   # > 1 fragmento
+        filas = self.filas(texto)
+        self.assertGreater(len(filas), 1)
+        self.assertEqual(filas[0][7:], ("beneficiarios", "titulo", ingest.VERSION_TITULO))
+        for f in filas[1:]:                       # heredan el título pero no lo contienen
+            self.assertEqual(f[3], "Artículo 5. Beneficiarios")
+            self.assertEqual(f[7:], (None, None, None))
+
+    def test_sin_titulo_o_sin_bloque_queda_null(self):
+        filas = self.filas(f"Artículo 7\n{CUERPO}\n")
+        self.assertEqual(filas[0][7:], (None, None, None))
+
+    def test_insert_con_las_columnas_de_la_011(self):
+        self.assertIn("bloque, bloque_origen, bloque_version", ingest.SQL_INSERT_CHUNK)
+        self.assertEqual(ingest.SQL_INSERT_CHUNK.count("%s"), 10)
+
+
 if __name__ == '__main__':
     unittest.main()

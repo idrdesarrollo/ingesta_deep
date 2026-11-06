@@ -32,6 +32,35 @@ GPU: `docker/Dockerfile.ingesta` (deps congeladas en
   con commit/rollback por documento, y `conectar()` (autocommit) para el
   registro de errores. No pasar los chunks a la conexión en autocommit
   (chunks a medias = documento que se da por procesado).
+- Al insertar cada fragmento le pone `bloque` (migración 011) solo por reglas
+  (`keywords/bloques.py`, `bloque_origen='titulo'`) y solo si el título está
+  dentro del fragmento; si no, NULL y lo clasifica después el LLM
+  (`clasificarBloques.py`). `keywords/bloques.py` está en la lista blanca y en
+  el `COPY` de la imagen.
+
+## Clasificación de fragmentos por bloque (Ollama local)
+`clasificarBloques.py` rellena `documento_chunks.bloque` (14 bloques de la
+ficha, catálogo cerrado por CHECK). Corre en el `.venv`, no en docker, y
+necesita **Ollama encendido** en `OLLAMA_URL` (por defecto
+`http://127.0.0.1:11434`) con el modelo `qwen3:4b-instruct-2507-q8_0`
+(`BLOQUES_MODELO`). Si Ollama no responde: `[AVISO]` y código 0 (las reglas
+sí se aplican; el LLM lo intenta al día siguiente).
+- Pasadas: `reglas` (solo fragmentos con su título dentro), `llm` (el resto,
+  con el título vigente heredado de los fragmentos anteriores) y `diaria`
+  (las dos seguidas; es el paso 5/6 de `ejecutar_ingesta.bat`). Lotes de 500
+  por id con commit por lote: reanudable. `--ensayo CSV` no escribe en la
+  base (sesión de solo lectura) y deja además 50 filas para leer a mano.
+- `bloque_version` (`titulo-1`, `llm-<prompt>-<modelo>`): un fragmento con
+  otra versión se vuelve a clasificar. Si cambian las reglas, el prompt o el
+  modelo, subir la versión en `keywords/bloques.py`.
+- Fallos por fragmento → `errores_procesamiento` con etapa `'bloque'`
+  (migración 012) y `contexto.chunk_id`; tras 3 intentos pendientes se deja
+  de reintentar. `Ejecucion.resolver_bloques()` los cierra.
+- `ejecutar_ingesta.bat`: `LIMITE_BLOQUES` (tope por ejecución) y
+  `BLOQUES_DESDE_ID=154940` (máximo id al aplicar 011). Los fragmentos
+  anteriores se rellenan en pasadas aprobadas una a una; al acabar, poner
+  `BLOQUES_DESDE_ID=0`.
+- Va DESPUÉS del paso de docker: comparten la GPU.
 
 ## Stack
 - Python >= 3.10 (verificado con 3.13) en entorno virtual `.venv`
@@ -86,8 +115,15 @@ GPU: `docker/Dockerfile.ingesta` (deps congeladas en
   ingesta principal.
 - `ingest_documentos.py` — ingesta de documentos → `documento_chunks` (en
   docker, ver "Ingesta de documentos").
+- `keywords/bloques.py` — detector de títulos, reglas título → bloque y
+  clasificación con Ollama (prompt, esquema y versiones). Lo usan
+  `ingest_documentos.py` y `clasificarBloques.py`: el prompt y el catálogo
+  viven solo aquí.
+- `clasificarBloques.py` — clasificación de fragmentos por bloque (ver
+  "Clasificación de fragmentos por bloque").
 - `ejecutar_ingesta.bat` — proceso completo en orden (convRecientes,
-  updateConvoca, resolverHistorial, ingesta docker, estandarización).
+  updateConvoca, resolverHistorial, ingesta docker, clasificarBloques,
+  estandarización).
 - `variables/variables_.py` — catálogos.
 - `scripts/backfill_embeddings.py` — backfill masivo. Se ejecuta FUERA del
   entorno del robot (necesita torch con CUDA).
@@ -145,7 +181,8 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007 y 008). Si se añade una migración, actualizar también `schema_init.sql`.
+  007, 008, 009, 010, 011 y 012, y la DDL completa de `documento_chunks`). Si se
+  añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con
   `vector_cosine_ops`, para casar con el índice HNSW.
@@ -168,6 +205,12 @@ y la fragilidad de matching que esto resolvió.
   administrador la cambia a mitad de una carga, esa carga sigue con la
   anterior (todas sus convocatorias comparten `pesos_snapshot`). No volver a
   leerla por convocatoria.
+- No copiar el prompt, el esquema JSON ni el catálogo de bloques fuera de
+  `keywords/bloques.py`: la ingesta, la tarea diaria y el relleno deben
+  clasificar igual y compartir `bloque_version`.
+- Los fragmentos anteriores al arreglo de `trocear()` tienen desfase: su
+  `seccion` suele ser el título que abre el fragmento SIGUIENTE. Por eso las
+  reglas exigen el título dentro del texto.
 
 ## Reglas para Claude Code
 - Preguntar antes de modificar el esquema de la BD.

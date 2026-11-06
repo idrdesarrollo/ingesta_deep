@@ -146,6 +146,45 @@ CREATE INDEX IF NOT EXISTS idx_docs_conv ON documentos (convocatoria_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_docs_conv_url ON documentos (convocatoria_id, url);
 
 -- =============================================================================
+-- 4b. documento_chunks — Fragmentos de los documentos con su embedding
+--     La escribe ingest_documentos.py (docker) y la lee estandarizarConvocatorias.py.
+--     Venía de oceano-data; DDL tomada de la base de ingesta el 05/11/2026.
+--     bloque / bloque_origen / bloque_version: bloque de la ficha v2 de cada
+--     fragmento (keywords/bloques.py, clasificarBloques.py). Añadidas por
+--     migrations/011. Mantener sincronizado.
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS documento_chunks (
+    id               BIGSERIAL PRIMARY KEY,
+    documento_id     INTEGER NOT NULL REFERENCES documentos(id) ON DELETE CASCADE,
+    convocatoria_id  BIGINT NOT NULL REFERENCES convocatorias(id) ON DELETE CASCADE,
+    orden            INTEGER NOT NULL,              -- posición del fragmento en el documento
+    seccion          TEXT,                          -- título de la sección (NULL antes del primero)
+    texto            TEXT NOT NULL,
+    n_tokens         INTEGER,
+    embedding        VECTOR(1024),                  -- BGE-M3, normalizado
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    bloque           TEXT,                          -- NULL = sin clasificar
+    bloque_origen    TEXT,                          -- 'titulo' | 'embedding' | 'llm'
+    bloque_version   TEXT,                          -- versión del clasificador que lo asignó
+    CONSTRAINT chk_chunks_bloque CHECK (
+        bloque IN ('objeto', 'beneficiarios', 'gastos', 'cuantia', 'criterios_valoracion',
+                   'procedimiento', 'plazos_presentacion', 'pago', 'justificacion',
+                   'compatibilidad', 'obligaciones', 'reintegro', 'publicidad', 'otro')),
+    CONSTRAINT chk_chunks_bloque_origen CHECK (
+        bloque_origen IN ('titulo', 'embedding', 'llm')
+        AND (bloque_origen IS NULL) = (bloque IS NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_conv ON documento_chunks (convocatoria_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_embedding
+    ON documento_chunks USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX IF NOT EXISTS idx_chunks_fts
+    ON documento_chunks USING GIN (to_tsvector('spanish', texto));
+-- Filtro por bloque (y bloque + convocatoria). Añadido por migrations/011.
+CREATE INDEX IF NOT EXISTS idx_chunks_bloque
+    ON documento_chunks (bloque, convocatoria_id) WHERE bloque IS NOT NULL;
+
+-- =============================================================================
 -- 5. scoring_results — Historial de cálculos de scoring V1-V9
 -- =============================================================================
 CREATE TABLE IF NOT EXISTS scoring_results (
@@ -302,7 +341,7 @@ CREATE TABLE IF NOT EXISTS errores_procesamiento (
     etapa                  TEXT NOT NULL
                                CHECK (etapa IN ('listado', 'descarga', 'upsert', 'scoring',
                                                 'embedding', 'cierre', 'historial_v9',
-                                                'documento')),
+                                                'documento', 'bloque')),   -- 'bloque': migrations/012
     codigo_bdns            TEXT,
     convocatoria_id        BIGINT REFERENCES convocatorias(id) ON DELETE SET NULL,
     documento_id           INTEGER,

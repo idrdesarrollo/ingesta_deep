@@ -168,6 +168,19 @@ class CerrarTest(unittest.TestCase):
             self.assertEqual(Ejecucion(DbFalsa(falla=True), 't').cerrar_pendientes(['1'], 'resuelto'), 0)
         self.assertIn('base de datos caída', stderr.getvalue())
 
+    def test_resolver_bloques(self):
+        db = DbFalsa(devolver=[(1,)])
+        ej = Ejecucion(db, 'clasificarBloques')
+        self.assertEqual(ej.resolver_bloques(), 2)
+        (sql_res, data_res), (sql_desc, data_desc) = db.sentencias
+        for sql in (sql_res, sql_desc):
+            self.assertIn("e.etapa = 'bloque'", sql)
+            self.assertIn("(e.contexto->>'chunk_id')::bigint", sql)
+        self.assertIn('dc.bloque IS NOT NULL', sql_res)
+        self.assertEqual(data_res, ('resuelto', ej.id))
+        self.assertIn('NOT EXISTS', sql_desc)
+        self.assertEqual(data_desc, ('descartado', ej.id))
+
     def test_tope_de_documento(self):
         self.assertEqual(registro_errores.MAX_INTENTOS_DOCUMENTO, 3)
 

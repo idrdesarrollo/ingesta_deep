@@ -3,5 +3,6 @@
 *
 !docker/requirements-ingesta.txt
 !ingest_documentos.py
+!keywords/bloques.py
 !keywords/db.py
 !keywords/registro_errores.py
