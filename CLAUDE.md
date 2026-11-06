@@ -52,9 +52,17 @@ GPU: `docker/Dockerfile.ingesta` (deps congeladas en
   `DictRow` accesibles por índice y por nombre). Sustituye a `RPA.Database`
   con la misma semántica; carga `.env`.
 - `keywords/listar_convocatorias.py` — cliente de la API del BDNS.
-- `keywords/datBBDD.py` — UPSERT. `databaseInsert()` es el punto central:
-  tras el UPSERT llama a `scorer.calcular_y_guardar()` y a
-  `embedder.calcular_y_guardar()`. No romper ese orden.
+- `keywords/datBBDD.py` — carga por lotes. `procesar_convocatorias()` es el
+  punto central: parte en lotes de 50 (`procesar_lote()`), descarga de una en
+  una y guarda por fases (UPSERT → documentos → `scorer.guardar_lote()` →
+  `embedder.guardar_lote()` → cierre de errores), una sentencia por fase y
+  lote (`Database.ejecutar_lote`). No romper ese orden. Si una fase falla,
+  `_fase` la repite convocatoria a convocatoria. `consultar_convotaria()` es
+  un lote de 1.
+  Caché por ejecución (`_Cache`, a nivel de módulo): órganos, `catalogo_items`
+  y configuración activa de scoring se cargan al primer uso con 3 sentencias;
+  `buscar_organo_id()` y `buscar_o_insertar_catalogo()` solo van a la base de
+  datos para lo que no está en ella. `reiniciar_cache()` la vacía.
 - `keywords/scorer.py` — scoring V1–V9 (reglas + keywords + campos
   estructurados). 100% offline a propósito: no importa `requests`. V9 se
   guarda provisional (=1) en la ingesta; `historial.py`/`resolverHistorial.py`
@@ -65,10 +73,10 @@ GPU: `docker/Dockerfile.ingesta` (deps congeladas en
 - `keywords/embedder.py` — embedding BGE-M3 de descripción + bases reguladoras.
 - `keywords/registro_errores.py` — `Ejecucion(db, tarea)`: único escritor de
   `errores_procesamiento` (migración 010). Registrar nunca lanza. `scorer` y
-  `embedder` propagan sus excepciones: las registra `databaseInsert()`.
+  `embedder` propagan sus excepciones: las registra `datBBDD._fase`.
 - `reprocesarErrores.py` — vuelve a pedir a BDNS las convocatorias con errores
   pendientes (`--codigo`, `--limite`, `--max-intentos`, `--dry-run`) por el
-  mismo camino que la carga (`consultar_convotaria`).
+  mismo camino que la carga (`procesar_convocatorias`).
 - `keywords/resolucion_fechas.py` — parseo de fechas en texto libre (es/ca/gl) y
   cálculo de `estadoVigencia`. Sin dependencias de BD: testeable
   en aislado. `datBBDD.py` solo llama a `resolver_fechas()`/`format_fecha()`.
@@ -90,7 +98,7 @@ GPU: `docker/Dockerfile.ingesta` (deps congeladas en
 ## V9 desacoplado de la ingesta (historial de recurrencia)
 `buscar_historial_previo()` hace 1-3 llamadas HTTP a BDNS por convocatoria.
 Antes vivía dentro de `scorer.calcular_y_guardar()`, en la ruta caliente de
-`databaseInsert()` — con `pageSize=10000` en "Traer todas las convocatorias"
+la ingesta (`databaseInsert()`, hoy `procesar_convocatorias()`) — con `pageSize=10000` en "Traer todas las convocatorias"
 eso multiplicaba el tiempo de ingesta y arriesgaba que BDNS bloqueara la IP.
 
 Dos IDs de órgano distintos, no confundir:
@@ -112,8 +120,8 @@ silencio) dos veces en vez de una.
 
 Flujo completo:
 1. La ingesta (`datBBDD.buscar_organo_id`) resuelve y guarda
-   `organos.id_bdns_nivel3` la primera vez que ve un órgano (y reintenta si
-   quedó NULL en un intento anterior).
+   `organos.id_bdns_nivel3` la primera vez que ve un órgano (y, si quedó NULL
+   en un intento anterior, lo reintenta una sola vez por ejecución).
 2. `scorer.calcular_y_guardar()` calcula V1-V8 sin red, guarda V9=1
    (conservador) y `v9_estado='pendiente'` — siempre, sin mirar el órgano.
 3. `resolverHistorial.py`, en su propio horario:
@@ -149,10 +157,17 @@ y la fragilidad de matching que esto resolvió.
 - La conexión va en autocommit a propósito (igual que `RPA.Database`): un
   error en scoring/embedding no debe deshacer el UPSERT ni dejar la conexión
   en estado abortado para las convocatorias siguientes.
-- `_update_documentos` usa `ON CONFLICT (convocatoria_id, url)`: depende del
+- `datBBDD._guardar_documentos` usa `ON CONFLICT (convocatoria_id, url)`: depende del
   índice único `idx_docs_conv_url` (migración 006). No volver al DELETE+INSERT:
   churnea los ids de documentos innecesariamente.
 - `embedder` carga el modelo con singleton perezoso. No cargarlo por fila.
+- La caché de `datBBDD` vive lo que el proceso. En tests, llamar a
+  `datBBDD.reiniciar_cache()` en `setUp`: si no, un test ve los órganos y
+  catálogos que cargó otro con su propia base de datos falsa.
+- La configuración de scoring se lee una vez por ejecución, a propósito: si un
+  administrador la cambia a mitad de una carga, esa carga sigue con la
+  anterior (todas sus convocatorias comparten `pesos_snapshot`). No volver a
+  leerla por convocatoria.
 
 ## Reglas para Claude Code
 - Preguntar antes de modificar el esquema de la BD.

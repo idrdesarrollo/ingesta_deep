@@ -3,12 +3,13 @@
 Vuelve a pedir a BDNS cada convocatoria con errores pendientes en etapas
 reprocesables (descarga, upsert, scoring, embedding) y rehace UPSERT,
 scoring y embedding por el MISMO camino que la carga
-(datBBDD.consultar_convotaria, modo 'Reproceso': guarda aunque ya exista).
-consultar_convotaria cierra los errores según el resultado.
+(datBBDD.procesar_convocatorias, en lotes, modo 'Reproceso': guarda aunque
+ya exista), con THROTTLE_SEGUNDOS entre cada dos peticiones a BDNS.
+procesar_convocatorias cierra los errores según el resultado.
 
 También vuelve a pedir las convocatorias con errores 'documento' pendientes
 en documentos que no han llegado al tope (MAX_INTENTOS_DOCUMENTO): si BDNS
-ya no lista el documento, _update_documentos lo borra y su error pasa a
+ya no lista el documento, datBBDD._guardar_documentos lo borra y su error pasa a
 'descartado'. Si lo sigue listando, el error sigue 'pendiente' y lo
 reintenta ingest_documentos.py.
 
@@ -33,7 +34,7 @@ from keywords.registro_errores import (ETAPAS_REPROCESABLES, MAX_INTENTOS_DOCUME
 TAREA = 'reprocesarErrores'
 LIMITE = 200
 MAX_INTENTOS = 3
-THROTTLE_SEGUNDOS = 0.5         # entre convocatorias, como resolverHistorial.py
+THROTTLE_SEGUNDOS = 0.5         # entre peticiones a BDNS, como resolverHistorial.py
 
 # Candidatas al reproceso. `agotadas`: convocatorias que acumulan
 # max_intentos errores pendientes producidos por el propio reproceso (se
@@ -155,10 +156,10 @@ def reprocesar(db, *, codigo=None, limite=LIMITE, max_intentos=MAX_INTENTOS,
             print(f'  · {c}')
     else:
         print(f'Convocatorias a reprocesar: {len(codigos)}')
+        resultados = datBBDD.procesar_convocatorias(codigos, db, 'Reproceso', ejecucion,
+                                                    pausa=THROTTLE_SEGUNDOS, dormir=dormir)
         for i, c in enumerate(codigos):
-            if i:
-                dormir(THROTTLE_SEGUNDOS)
-            resultado = datBBDD.consultar_convotaria(c, db, 'Reproceso', ejecucion)
+            resultado = resultados[str(c)]
             contadores['reprocesadas'] += 1
             contadores[resultado] += 1
             print(f'  [{i + 1}/{len(codigos)}] {c}: {resultado}', flush=True)

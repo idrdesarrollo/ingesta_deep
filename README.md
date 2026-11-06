@@ -51,7 +51,7 @@ rápido.
 ## Pipeline
 
 ```
-                     ┌──────────────────── keywords/datBBDD.py::databaseInsert() ───────────────────┐
+                     ┌───────────── keywords/datBBDD.py::procesar_convocatorias() (lotes de 50) ────┐
 API BDNS  ──────►    │  UPSERT convocatorias  ──►  scoring V1–V8  ──►  embedding BGE-M3              │
 (listar_convocatorias)│  (+ órgano, catálogos,     (V9 = 1 provisional,  (descripción + bases        │
                      │   documentos, fechas)       v9_estado=pendiente)   reguladoras → VECTOR(1024)) │
@@ -61,10 +61,18 @@ resolverHistorial.py (horario propio)  ──►  V9 real contra BDNS (por lotes
                                              └─► completa la misma fila de scoring_results
 ```
 
-El orden **UPSERT → scoring → embedding** dentro de `databaseInsert()` es
-obligatorio: el scoring necesita la fila insertada y el embedding actualiza esa
-misma fila. Un error en scoring o embedding se registra pero **no** interrumpe
-la ingesta del resto de convocatorias.
+Las convocatorias se procesan **en lotes de 50**: los detalles se piden a BDNS
+de uno en uno, en secuencia, y después cada fase (UPSERT, documentos, scoring,
+embedding, cierre de errores) es **una sentencia para todo el lote**. Órganos,
+catálogos y configuración de scoring se leen una vez por ejecución. Así un lote sin
+incidencias cuesta 7 sentencias, sea de 5 o de 50 convocatorias, en vez de ~22
+por convocatoria.
+
+El orden **UPSERT → scoring → embedding** es obligatorio: el scoring necesita la
+fila insertada y el embedding actualiza esa misma fila. Si la sentencia de una
+fase falla, esa fase se repite convocatoria a convocatoria: solo la que falla se
+registra, y el resto del lote se guarda. Un error en scoring o embedding
+**no** interrumpe la ingesta del resto de convocatorias.
 
 ---
 
@@ -161,7 +169,7 @@ Cada tarea es un script independiente; se lanza desde la raíz del proyecto:
 |---|---|---|
 | Traer todas las convocatorias | `python convocatorias.py` | Carga histórica completa |
 | Traer convocatorias por fecha | `python convocatoriasFecha.py --desde 01/09/2026 --hasta 15/09/2026` | Rango concreto (`dd/mm/aaaa`) |
-| Traer convocatorias recientes | `python convRecientes.py` | **Ejecución diaria** (D-1; solo inserta las nuevas) |
+| Traer convocatorias recientes | `python convRecientes.py` | **Ejecución diaria** (D-1; solo pide a BDNS y guarda las que no están ya en la base) |
 | Actualizar convocatorias | `python updateConvoca.py` | Recalcula el estado de las abiertas y pendientes por sus fechas: abre las pendientes que empiezan y cierra las vencidas (sin red) |
 | Actualizar información | `python updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS |
 | Resolver historial V9 | `python resolverHistorial.py` | Calcula V9 por lotes (horario propio) |
@@ -245,13 +253,16 @@ por `stderr` y la tarea sigue. Cada tarea termina imprimiendo su
 | `historial_v9` | `resolverHistorial.py` | No (tiene su propio reintento) |
 
 Una convocatoria defectuosa ya no corta la carga: se registra y se sigue con la
-siguiente. `updateInfo.py` solo cierra convocatorias cuando BDNS dice que no
+siguiente. Dentro de un lote de 50, si la sentencia de una fase falla, la fase
+se repite convocatoria a convocatoria y solo la culpable queda registrada (en
+consola sale `[lote] fase X: fallback a N convocatorias`). `updateInfo.py` solo cierra convocatorias cuando BDNS dice que no
 existen (204) o no son canónicas; si BDNS falla, no toca su estado.
 
 **`reprocesarErrores.py`** vuelve a pedir a BDNS cada convocatoria con errores
 pendientes de `descarga`, `upsert`, `scoring` o `embedding` (agrupadas por
 `codigo_bdns`, las de error más antiguo primero) y rehace UPSERT, scoring y
-embedding por el mismo camino que la carga. Si sale bien, sus errores pasan a
+embedding por el mismo camino que la carga (en lotes, con 0,5 s entre cada dos
+peticiones a BDNS). Si sale bien, sus errores pasan a
 `resuelto`; si BDNS dice que ya no existe o no es canónica, a `descartado`.
 
 ```bash
@@ -352,7 +363,8 @@ score_pct = score_raw / máximo × 100
 | 🟡 `revisar` | 50–65 % | `#EF9F27` |
 | 🔴 `descartar` | < 50 % | `#E24B4A` |
 
-Pesos y umbrales se leen de `scoring_config WHERE activa = TRUE`; si no hay
+Pesos y umbrales se leen de `scoring_config WHERE activa = TRUE`, una vez por
+ejecución de la tarea; si no hay
 configuración activa se usan `PESOS_DEFAULT` / `UMBRALES_DEFAULT`. Cada cálculo
 guarda los pesos usados en `pesos_snapshot`, de modo que cambiar la
 configuración no reinterpreta cálculos pasados.
@@ -487,7 +499,8 @@ keywords/
                             conectar_transaccional() para la ingesta de documentos
   registro_errores.py       Registro de errores en errores_procesamiento (nunca lanza)
   listar_convocatorias.py   Cliente de la API BDNS (paginación)
-  datBBDD.py                UPSERT; orquesta scoring + embedding (databaseInsert)
+  datBBDD.py                Carga por lotes (procesar_convocatorias): UPSERT, documentos,
+                            scoring y embedding por fases; caché de órganos y catálogos
   get_organo.py             Catálogo de órganos BDNS (DataFrame cacheado)
   resolucion_fechas.py      Parseo de fechas en texto libre (es/ca/gl) y estado de vigencia
   scorer.py                 Scoring V1–V9 (reglas + keywords, offline)
@@ -522,14 +535,17 @@ API usada: `https://www.infosubvenciones.es/bdnstrans/api`
 
 - **Autocommit a propósito** (`keywords/db.py`): un fallo de scoring o embedding
   no deshace el UPSERT ni deja la conexión abortada.
-- **Documentos:** `_update_documentos` usa `ON CONFLICT (convocatoria_id, url)`
+- **Documentos:** `datBBDD._guardar_documentos` usa `ON CONFLICT (convocatoria_id, url)`
   (índice único de la migración 006). No volver a DELETE + INSERT.
+- **Una sentencia por fase y lote** (`Database.ejecutar_lote`, `page_size` =
+  tamaño del lote): con autocommit, partir una fase en varias sentencias haría
+  que no fuera atómica.
 - **El modelo de embeddings no se carga por fila** (singleton).
 - **`convRecientes.py` no actualiza** convocatorias existentes; eso lo hace
   `updateInfo.py`.
 - **Solo `keywords/registro_errores.py` escribe en `errores_procesamiento`.**
   `scorer` y `embedder` propagan sus excepciones; las registra
-  `datBBDD.databaseInsert`. Una llamada nueva a ellos debe capturarlas.
+  `datBBDD.procesar_lote` (helper `_fase`). Una llamada nueva a ellos debe capturarlas.
 - Antes de modificar el esquema: preguntar, crear migración y actualizar
   `schema_init.sql`. Antes de una migración o backfill: **`pg_dump`**.
 - Trabajar en rama de git; nunca commitear credenciales.

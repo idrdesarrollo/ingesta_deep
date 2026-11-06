@@ -3,7 +3,7 @@
 Aislado de scorer.py a propósito: es la única parte del motor de scoring que
 depende de red. Se llama SOLO desde resolverHistorial.py (proceso aparte,
 por lotes, con throttling), nunca desde el flujo de ingesta principal
-(datBBDD.databaseInsert -> scorer.calcular_y_guardar), para que la velocidad
+(datBBDD.procesar_convocatorias -> scorer.guardar_lote), para que la velocidad
 de la ingesta no dependa de la latencia de BDNS.
 """
 import re

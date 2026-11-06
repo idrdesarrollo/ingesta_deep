@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS documentos (
 );
 
 CREATE INDEX IF NOT EXISTS idx_docs_conv ON documentos (convocatoria_id);
--- Requerido por el ON CONFLICT de datBBDD._update_documentos: permite reinsertar
+-- Requerido por el ON CONFLICT de datBBDD._guardar_documentos: permite reinsertar
 -- sin borrar, de modo que los documentos sin cambios conservan su id.
 -- Añadido por migrations/006. Mantener sincronizado.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_docs_conv_url ON documentos (convocatoria_id, url);

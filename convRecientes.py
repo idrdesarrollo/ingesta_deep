@@ -32,8 +32,8 @@ def ejecutar_busqueda(parametro):
     ejecucion = Ejecucion(db, 'convRecientes')
     try:
         convocatorias = listar_convocatorias.traer_convocatorias(parametro, ejecucion)
-        for convocatoria in convocatorias:
-            datBBDD.consultar_convotaria(str(convocatoria), db, 'Recientes', ejecucion)
+        # Modo Recientes: solo pide a BDNS las que no están ya guardadas.
+        datBBDD.procesar_convocatorias(convocatorias, db, 'Recientes', ejecucion)
     finally:
         print(ejecucion.resumen())
         db.close()

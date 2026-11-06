@@ -6,6 +6,8 @@ Mantiene la semántica que tenía RPA.Database.query():
   ni deshace el UPSERT ya hecho.
 - Las sentencias que devuelven filas (SELECT, ... RETURNING) devuelven una
   lista de filas; el resto devuelve None.
+- ejecutar_lote() manda varias filas en UNA sentencia (VALUES %s), con la
+  misma regla de devolución.
 - Cada fila admite acceso por posición (fila[0], desempaquetado) y por
   nombre de columna (fila['id']) -psycopg2.extras.DictRow-.
 
@@ -17,7 +19,7 @@ DB_HOST, DB_PORT y, opcional, DB_SSLMODE), que pueden venir de un fichero
 import os
 
 import psycopg2
-from psycopg2.extras import DictCursor
+from psycopg2.extras import DictCursor, execute_values
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -31,6 +33,24 @@ class Database:
     def query(self, statement: str, data=None):
         with self._conn.cursor(cursor_factory=DictCursor) as cur:
             cur.execute(statement, data)
+            if cur.description is None:
+                return None
+            return cur.fetchall()
+
+    def ejecutar_lote(self, statement: str, filas, template=None):
+        """Una sentencia con una lista VALUES para todas las filas
+        (psycopg2.extras.execute_values). `statement` lleva un único %s donde
+        va la lista. page_size=len(filas) obliga a que sea UNA sentencia: por
+        defecto execute_values parte en páginas de 100, y con autocommit eso
+        haría que un lote mayor no fuera atómico.
+
+        Devuelve las filas si la sentencia tiene RETURNING y None si no. Con
+        una lista vacía no ejecuta nada y devuelve None."""
+        filas = list(filas)
+        if not filas:
+            return None
+        with self._conn.cursor(cursor_factory=DictCursor) as cur:
+            execute_values(cur, statement, filas, template=template, page_size=len(filas))
             if cur.description is None:
                 return None
             return cur.fetchall()

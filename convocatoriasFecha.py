@@ -29,8 +29,7 @@ def ejecutar_busqueda(parametro):
     ejecucion = Ejecucion(db, 'convocatoriasFecha')
     try:
         convocatorias = listar_convocatorias.traer_convocatorias(parametro, ejecucion)
-        for convocatoria in convocatorias:
-            datBBDD.consultar_convotaria(str(convocatoria), db, 'Fechas', ejecucion)
+        datBBDD.procesar_convocatorias(convocatorias, db, 'Fechas', ejecucion)
     finally:
         print(ejecucion.resumen())
         db.close()

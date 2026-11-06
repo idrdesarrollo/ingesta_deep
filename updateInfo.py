@@ -19,10 +19,10 @@ def updateInfo():
         except Exception as e:
             ejecucion.registrar('cierre', e)
             return
+        resultados = datBBDD.procesar_convocatorias(
+            [str(row['codigo_bdns']) for row in filas], db, 'UPDATE', ejecucion)
         for row in filas:
-            resultado = datBBDD.consultar_convotaria(str(row['codigo_bdns']), db, 'UPDATE',
-                                                     ejecucion)
-            if resultado in ('no_canonica', 'no_existe'):
+            if resultados.get(str(row['codigo_bdns'])) in ('no_canonica', 'no_existe'):
                 try:
                     datBBDD.update_date(db, row['id'])
                 except Exception as e:

@@ -1,5 +1,5 @@
-"""reprocesarErrores.py con base de datos falsa y consultar_convotaria
-simulado. La semántica de las consultas (tope, documentos agotados) se
+"""reprocesarErrores.py con base de datos falsa y procesar_convocatorias
+simulado (salvo PausaTest, que usa el real con BDNS simulado). La semántica de las consultas (tope, documentos agotados) se
 comprueba por su estructura y sus parámetros."""
 import contextlib
 import io
@@ -30,11 +30,13 @@ class DbFalsa:
 
 
 def reprocesar(db, resultados=None, **kwargs):
-    with mock.patch.object(rp.datBBDD, 'consultar_convotaria',
-                           side_effect=resultados or []) as consultar, \
+    """`resultados`: el de cada código seleccionado, en orden."""
+    por_codigo = dict(zip(db.codigos, resultados or []))
+    with mock.patch.object(rp.datBBDD, 'procesar_convocatorias',
+                           return_value=por_codigo) as procesar, \
          contextlib.redirect_stdout(io.StringIO()):
         contadores = rp.reprocesar(db, dormir=lambda s: None, **kwargs)
-    return contadores, consultar
+    return contadores, procesar
 
 
 class SeleccionTest(unittest.TestCase):
@@ -85,12 +87,13 @@ class ReprocesarTest(unittest.TestCase):
 
     def test_contadores_del_resumen(self):
         db = DbFalsa(codigos=['1', '2', '3', '4', '5'], omitidas=2)
-        contadores, consultar = reprocesar(
+        contadores, procesar = reprocesar(
             db, resultados=['ok', 'error', 'no_existe', 'no_canonica', 'ok'])
 
-        self.assertEqual([c.args[0] for c in consultar.call_args_list], ['1', '2', '3', '4', '5'])
-        for c in consultar.call_args_list:
-            self.assertEqual(c.args[2], 'Reproceso')
+        procesar.assert_called_once()
+        self.assertEqual(procesar.call_args.args[0], ['1', '2', '3', '4', '5'])
+        self.assertEqual(procesar.call_args.args[2], 'Reproceso')
+        self.assertEqual(procesar.call_args.kwargs['pausa'], 0.5)
         self.assertEqual(
             {k: contadores[k] for k in ('reprocesadas', 'ok', 'error', 'no_existe',
                                         'no_canonica', 'omitidas')},
@@ -103,6 +106,26 @@ class ReprocesarTest(unittest.TestCase):
         (_, params), = [(s, d) for s, d in db.sentencias if 'min(created_at)' in s]
         self.assertEqual((params['codigo'], params['limite'], params['max_intentos']),
                          ('777', 5, None))
+
+
+class PausaTest(unittest.TestCase):
+    """procesar_convocatorias real: 0,5 s entre cada dos peticiones a BDNS."""
+
+    def test_medio_segundo_entre_peticiones(self):
+        eventos = []
+
+        def get(url, params, timeout):
+            eventos.append(('get', params['numConv']))
+            return mock.Mock(status_code=204)            # no_existe: nada que guardar
+
+        db = DbFalsa(codigos=['1', '2', '3'])
+        with mock.patch.object(rp.datBBDD.requests, 'get', side_effect=get), \
+             contextlib.redirect_stdout(io.StringIO()):
+            contadores = rp.reprocesar(db, dormir=lambda s: eventos.append(('dormir', s)))
+
+        self.assertEqual(eventos, [('get', '1'), ('dormir', 0.5), ('get', '2'),
+                                   ('dormir', 0.5), ('get', '3')])
+        self.assertEqual(contadores['no_existe'], 3)
 
 
 class AyudaTest(unittest.TestCase):

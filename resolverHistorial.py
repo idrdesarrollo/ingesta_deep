@@ -6,7 +6,7 @@ convocatorias cuyo scoring_results.v9_estado sigue en 'pendiente' o 'error'
 historial_cache siempre que hay una entrada reciente del mismo organismo +
 programa- y completa la fila con el score final.
 
-La ingesta (datBBDD.databaseInsert -> scorer.calcular_y_guardar) nunca llama
+La ingesta (datBBDD.procesar_convocatorias -> scorer.guardar_lote) nunca llama
 a BDNS para esto: por eso este script existe.
 
 Importante: el ID numérico que BDNS usa para el órgano (id_bdns_nivel3) NO

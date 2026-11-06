@@ -109,33 +109,42 @@ class CerrarTest(unittest.TestCase):
     def test_resuelto_solo_toca_etapas_reprocesables_pendientes(self):
         db = DbFalsa(devolver=[(1,), (2,)])
         ej = Ejecucion(db, 'reprocesarErrores')
-        self.assertEqual(ej.cerrar_pendientes('123456', 'resuelto'), 2)
+        self.assertEqual(ej.cerrar_pendientes(['123456', 777], 'resuelto'), 2)
 
         sql, data = db.sentencias[0]
         self.assertIn("e.estado = 'pendiente'", sql)
-        estado, ejecucion_id, codigo, etapas = data
-        self.assertEqual((estado, ejecucion_id, codigo), ('resuelto', ej.id, '123456'))
+        self.assertIn('e.codigo_bdns = ANY(%s)', sql)
+        estado, ejecucion_id, codigos, etapas = data
+        self.assertEqual((estado, ejecucion_id, codigos), ('resuelto', ej.id, ['123456', '777']))
         self.assertEqual(sorted(etapas), ['descarga', 'embedding', 'scoring', 'upsert'])
         for etapa in ('documento', 'listado', 'cierre', 'historial_v9'):
             self.assertNotIn(etapa, etapas)
 
     def test_descartado_incluye_documento(self):
         db = DbFalsa(devolver=[])
-        Ejecucion(db, 't').cerrar_pendientes('123456', 'descartado')
+        Ejecucion(db, 't').cerrar_pendientes(['123456'], 'descartado')
         etapas = db.sentencias[0][1][3]
         self.assertIn('documento', etapas)
         for etapa in ('listado', 'cierre', 'historial_v9'):
             self.assertNotIn(etapa, etapas)
 
+    def test_listas_vacias_no_lanzan_sentencia(self):
+        db = DbFalsa(devolver=[(1,)])
+        ej = Ejecucion(db, 't')
+        self.assertEqual(ej.cerrar_pendientes([], 'resuelto'), 0)
+        self.assertEqual(ej.descartar_documentos_borrados([]), 0)
+        self.assertEqual(db.sentencias, [])
+
     def test_descartar_documentos_borrados(self):
         db = DbFalsa(devolver=[(7,)])
         ej = Ejecucion(db, 't')
-        self.assertEqual(ej.descartar_documentos_borrados(42), 1)
+        self.assertEqual(ej.descartar_documentos_borrados([42, 43]), 1)
         sql, data = db.sentencias[0]
         self.assertIn("e.etapa = 'documento'", sql)
         self.assertIn('NOT EXISTS (SELECT 1 FROM documentos d WHERE d.id = e.documento_id)', sql)
         self.assertIn("e.estado = 'pendiente'", sql)
-        self.assertEqual(data, ('descartado', ej.id, 42))
+        self.assertIn('e.convocatoria_id = ANY(%s)', sql)
+        self.assertEqual(data, ('descartado', ej.id, [42, 43]))
 
         ej.descartar_documentos_borrados()
         sql, data = db.sentencias[1]
@@ -156,7 +165,7 @@ class CerrarTest(unittest.TestCase):
     def test_fallo_al_cerrar_no_se_propaga(self):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            self.assertEqual(Ejecucion(DbFalsa(falla=True), 't').cerrar_pendientes('1', 'resuelto'), 0)
+            self.assertEqual(Ejecucion(DbFalsa(falla=True), 't').cerrar_pendientes(['1'], 'resuelto'), 0)
         self.assertIn('base de datos caída', stderr.getvalue())
 
     def test_tope_de_documento(self):

@@ -89,17 +89,21 @@ class Ejecucion:
                       f'{error!r}; fallo al registrar: {fallo!r}')
 
     # ── Cierres ──────────────────────────────────────────────────────────
-    def cerrar_pendientes(self, codigo_bdns, estado: str) -> int:
-        """Cierra los pendientes de las etapas reprocesables de una convocatoria.
-        Con 'descartado' (la convocatoria ya no existe o no es canónica)
-        también los de 'documento': ya no hay nada que procesar. Con
-        'resuelto' NO toca 'documento': re-guardar no arregla un PDF."""
+    def cerrar_pendientes(self, codigos_bdns, estado: str) -> int:
+        """Cierra los pendientes de las etapas reprocesables de una lista de
+        convocatorias (codigo_bdns), en una sentencia. Con 'descartado' (la
+        convocatoria ya no existe o no es canónica) también los de
+        'documento': ya no hay nada que procesar. Con 'resuelto' NO toca
+        'documento': re-guardar no arregla un PDF. Lista vacía: no hace nada."""
+        codigos = [str(c) for c in codigos_bdns]
+        if not codigos:
+            return 0
         etapas = list(ETAPAS_REPROCESABLES)
         if estado == 'descartado':
             etapas.append('documento')
         return self._cerrar(
-            _SQL_CERRAR + ' AND e.codigo_bdns = %s AND e.etapa = ANY(%s) RETURNING e.id',
-            (estado, self.id, str(codigo_bdns), etapas))
+            _SQL_CERRAR + ' AND e.codigo_bdns = ANY(%s) AND e.etapa = ANY(%s) RETURNING e.id',
+            (estado, self.id, codigos, etapas))
 
     def cerrar_documento(self, documento_id) -> int:
         """La ingesta procesó el documento: sus errores pasan a 'resuelto'."""
@@ -107,18 +111,22 @@ class Ejecucion:
             _SQL_CERRAR + " AND e.etapa = 'documento' AND e.documento_id = %s RETURNING e.id",
             ('resuelto', self.id, documento_id))
 
-    def descartar_documentos_borrados(self, convocatoria_id=None) -> int:
+    def descartar_documentos_borrados(self, convocatoria_ids=None) -> int:
         """Pasa a 'descartado' los pendientes de 'documento' cuyo documento ya
-        no existe (BDNS dejó de listarlo y _update_documentos lo borró). Sin
-        convocatoria_id, para todas las convocatorias."""
+        no existe (BDNS dejó de listarlo y datBBDD lo borró). Con una lista de
+        convocatoria_ids, solo para esas (lista vacía: no hace nada); sin
+        argumento, para todas las convocatorias."""
         sql = _SQL_CERRAR + '''
               AND e.etapa = 'documento'
               AND e.documento_id IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM documentos d WHERE d.id = e.documento_id)'''
         data = ('descartado', self.id)
-        if convocatoria_id is not None:
-            sql += ' AND e.convocatoria_id = %s'
-            data += (convocatoria_id,)
+        if convocatoria_ids is not None:
+            ids = list(convocatoria_ids)
+            if not ids:
+                return 0
+            sql += ' AND e.convocatoria_id = ANY(%s)'
+            data += (ids,)
         return self._cerrar(sql + ' RETURNING e.id', data)
 
     def resolver_documentos_con_chunks(self) -> int:

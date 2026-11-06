@@ -35,6 +35,45 @@ class AsegurarConexionTest(unittest.TestCase):
             db.asegurar_conexion()
 
 
+def conexion_para_lote(description=None, filas=None):
+    """Cursor simulado con lo que necesita execute_values: la codificación de
+    la conexión y un mogrify que devuelve bytes."""
+    conn = mock.MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.connection.encoding = "UTF8"
+    cur.mogrify.side_effect = lambda template, args: repr(tuple(args)).encode()
+    cur.description = description
+    cur.fetchall.return_value = filas
+    return conn, cur
+
+
+class EjecutarLoteTest(unittest.TestCase):
+    def test_120_filas_en_una_sola_sentencia(self):
+        conn, cur = conexion_para_lote()
+        filas = [(i, f"n{i}") for i in range(120)]
+        self.assertIsNone(Database(conn).ejecutar_lote("INSERT INTO t (a, b) VALUES %s", filas))
+        cur.execute.assert_called_once()
+        sentencia = cur.execute.call_args.args[0]
+        self.assertTrue(sentencia.startswith(b"INSERT INTO t (a, b) VALUES "))
+        self.assertIn(b"(0, 'n0')", sentencia)
+        self.assertIn(b"(119, 'n119')", sentencia)
+        self.assertEqual(cur.mogrify.call_count, 120)
+
+    def test_lista_vacia_no_ejecuta_nada(self):
+        conn, cur = conexion_para_lote()
+        self.assertIsNone(Database(conn).ejecutar_lote("INSERT INTO t VALUES %s", []))
+        cur.execute.assert_not_called()
+        conn.cursor.assert_not_called()
+
+    def test_returning_devuelve_las_filas(self):
+        conn, cur = conexion_para_lote(description=[("id",)], filas=[(1,), (2,)])
+        filas = Database(conn).ejecutar_lote(
+            "INSERT INTO t (a) VALUES %s RETURNING id", iter([(10,), (20,)]), template="(%s)")
+        self.assertEqual(filas, [(1,), (2,)])
+        cur.execute.assert_called_once()
+        self.assertEqual(cur.mogrify.call_args_list[0].args[0], "(%s)")
+
+
 _ENTORNO = {"DB_NAME": "n", "DB_USER": "u", "DB_PASSWORD": "p",
             "DB_HOST": "h", "DB_PORT": "5433"}
 

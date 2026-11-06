@@ -12,23 +12,38 @@ def fila(id_, codigo):
 
 class UpdateInfoTest(unittest.TestCase):
     def ejecutar(self, filas, resultados, update_side_effect=None):
+        """`resultados`: el de cada fila, en orden, como lo devolvería
+        procesar_convocatorias (un dict por código)."""
         db = mock.Mock()
+        por_codigo = {f['codigo_bdns']: r for f, r in zip(filas, resultados)}
         salida = io.StringIO()
         with mock.patch.object(updateInfo.datBBDD, 'conect_database', return_value=db), \
              mock.patch.object(updateInfo.datBBDD, 'select_convocatorias_abiertas',
                                return_value=filas), \
-             mock.patch.object(updateInfo.datBBDD, 'consultar_convotaria',
-                               side_effect=resultados) as consultar, \
+             mock.patch.object(updateInfo.datBBDD, 'procesar_convocatorias',
+                               return_value=por_codigo) as procesar, \
              mock.patch.object(updateInfo.datBBDD, 'update_date',
                                side_effect=update_side_effect) as update_date, \
              contextlib.redirect_stdout(salida):
             updateInfo.updateInfo()
-        return db, consultar, update_date, salida.getvalue()
+        return db, procesar, update_date, salida.getvalue()
 
     def test_con_error_no_cierra(self):
-        _, consultar, update_date, _ = self.ejecutar([fila(1, '11')], ['error'])
+        _, procesar, update_date, _ = self.ejecutar([fila(1, '11')], ['error'])
         update_date.assert_not_called()
-        self.assertEqual(consultar.call_args.args[:3], ('11', mock.ANY, 'UPDATE'))
+        self.assertEqual(procesar.call_args.args[:3], (['11'], mock.ANY, 'UPDATE'))
+
+    def test_una_sola_llamada_con_todas_las_filas(self):
+        _, procesar, _, _ = self.ejecutar([fila(1, '11'), fila(2, 22), fila(3, '33')],
+                                          ['ok', 'ok', 'ok'])
+        procesar.assert_called_once()
+        self.assertEqual(procesar.call_args.args[0], ['11', '22', '33'])
+
+    def test_solo_cierra_las_que_no_existen_en_un_lote_mixto(self):
+        db, _, update_date, _ = self.ejecutar(
+            [fila(1, '11'), fila(2, '22'), fila(3, '33'), fila(4, '44')],
+            ['ok', 'no_existe', 'error', 'no_canonica'])
+        self.assertEqual(update_date.call_args_list, [mock.call(db, 2), mock.call(db, 4)])
 
     def test_con_ok_no_cierra(self):
         _, _, update_date, _ = self.ejecutar([fila(1, '11')], ['ok'])
