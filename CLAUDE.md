@@ -62,6 +62,35 @@ sí se aplican; el LLM lo intenta al día siguiente).
   `BLOQUES_DESDE_ID=0`.
 - Va DESPUÉS del paso de docker: comparten la GPU.
 
+## Título y resumen de convocatorias (Ollama local)
+`resumirConvocatorias.py` rellena `convocatorias.titulo` (≤ 90 caracteres),
+`resumen` (2-3 frases, siempre en español) y `resumen_version` (migración
+013) con el mismo Ollama y modelo que los bloques (`RESUMEN_MODELO`, por
+defecto el de `BLOQUES_MODELO`). Es el paso 6/7 de `ejecutar_ingesta.bat`,
+después de `clasificarBloques` (comparten GPU y usa sus bloques).
+- Entrada: metadatos de BDNS (título oficial, órgano, presupuesto, plazo,
+  finalidad, nombres de beneficiarios/sectores/regiones/instrumentos) y el
+  comienzo de los fragmentos de los bloques `objeto`, `beneficiarios` y
+  `cuantia`; sin fragmentos, solo metadatos.
+- Solo convocatorias NUEVAS: `--desde AAAA-MM-DD` es obligatoria y compara
+  con `created_at`. En el `.bat`, `RESUMEN_DESDE` es el día anterior al
+  despliegue y no se cambia nunca. Las anteriores no se resumen (no hay
+  relleno, a propósito).
+- Una sola vez: el UPDATE exige `titulo IS NULL`. No se regenera aunque
+  cambie la convocatoria, el prompt o el modelo; `resumen_version` solo
+  sirve para saber con qué se generó.
+- Espera a los documentos: una convocatoria `Abierta` se resume cuando todos
+  sus documentos tienen fragmentos (o un error `documento`) y ningún
+  fragmento suyo está sin bloque, o pasados `resumen.ESPERA_DIAS` (2) desde
+  que entró. Las demás no esperan (la ingesta no procesa sus documentos).
+- Ollama apagado → `[AVISO]` y código 0. Fallos por convocatoria →
+  `errores_procesamiento` con etapa `'resumen'`; tras 3 pendientes se deja de
+  intentar. `Ejecucion.resolver_resumenes()` los cierra. No es etapa
+  reprocesable (`reprocesarErrores.py` no la toca).
+- `--ensayo CSV` (solo lectura) para revisar el prompt antes de cambiarlo.
+  Si cambia el prompt o `entrada()`, subir `VERSION_PROMPT` en
+  `keywords/resumen.py`.
+
 ## Stack
 - Python >= 3.10 (verificado con 3.13) en entorno virtual `.venv`
   (`requirements.txt`). SO: Windows. Sin Robocorp: cada tarea es un script
@@ -121,9 +150,14 @@ sí se aplican; el LLM lo intenta al día siguiente).
   viven solo aquí.
 - `clasificarBloques.py` — clasificación de fragmentos por bloque (ver
   "Clasificación de fragmentos por bloque").
+- `keywords/resumen.py` — prompt, esquema, versión, armado de la entrada y
+  llamada a Ollama del título y resumen. Reutiliza `OLLAMA_URL`,
+  `OllamaNoDisponible` y `comprobar_ollama` de `keywords/bloques.py`.
+- `resumirConvocatorias.py` — título y resumen de las convocatorias nuevas
+  (ver "Título y resumen de convocatorias").
 - `ejecutar_ingesta.bat` — proceso completo en orden (convRecientes,
   updateConvoca, resolverHistorial, ingesta docker, clasificarBloques,
-  estandarización).
+  resumirConvocatorias, estandarización).
 - `variables/variables_.py` — catálogos.
 - `scripts/backfill_embeddings.py` — backfill masivo. Se ejecuta FUERA del
   entorno del robot (necesita torch con CUDA).
@@ -181,7 +215,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011 y 012, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012 y 013, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con
@@ -208,6 +242,9 @@ y la fragilidad de matching que esto resolvió.
 - No copiar el prompt, el esquema JSON ni el catálogo de bloques fuera de
   `keywords/bloques.py`: la ingesta, la tarea diaria y el relleno deben
   clasificar igual y compartir `bloque_version`.
+- No añadir `titulo`, `resumen` ni `resumen_version` al INSERT/UPSERT de
+  `datBBDD.py`: la ingesta reescribiría a diario lo que el LLM generó una
+  sola vez. Y el prompt del resumen vive solo en `keywords/resumen.py`.
 - Los fragmentos anteriores al arreglo de `trocear()` tienen desfase: su
   `seccion` suele ser el título que abre el fragmento SIGUIENTE. Por eso las
   reglas exigen el título dentro del texto.

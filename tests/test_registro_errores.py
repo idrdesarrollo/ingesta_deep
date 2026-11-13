@@ -181,6 +181,19 @@ class CerrarTest(unittest.TestCase):
         self.assertIn('NOT EXISTS', sql_desc)
         self.assertEqual(data_desc, ('descartado', ej.id))
 
+    def test_resolver_resumenes(self):
+        db = DbFalsa(devolver=[(1,), (2,)])
+        ej = Ejecucion(db, 'resumirConvocatorias')
+        self.assertEqual(ej.resolver_resumenes(), 2)
+        (sql, data), = db.sentencias
+        self.assertIn("e.estado = 'pendiente'", sql)
+        self.assertIn("e.etapa = 'resumen'", sql)
+        self.assertIn('c.titulo IS NOT NULL', sql)
+        self.assertEqual(data, ('resuelto', ej.id))
+
+    def test_resumen_no_es_reprocesable(self):
+        self.assertNotIn('resumen', registro_errores.ETAPAS_REPROCESABLES)
+
     def test_tope_de_documento(self):
         self.assertEqual(registro_errores.MAX_INTENTOS_DOCUMENTO, 3)
 

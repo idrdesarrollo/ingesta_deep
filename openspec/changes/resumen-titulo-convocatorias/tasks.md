@@ -1,0 +1,82 @@
+# Tasks
+
+## 1. Esquema
+
+- [ ] 1.1 Crear `migrations/013_convocatorias_resumen.sql` con:
+  - cabecera (motivo, ejecutar, `pg_dump` antes, vuelta atrás y nota sobre `updated_at`) y `BEGIN`/`COMMIT`;
+  - `ALTER TABLE convocatorias ADD COLUMN IF NOT EXISTS` de `titulo`, `resumen` y `resumen_version` (TEXT, admiten NULL);
+  - el CHECK `chk_conv_resumen` (las tres vacías o las tres rellenas, borrándolo antes con `DROP … IF EXISTS`);
+  - el CHECK de `errores_procesamiento.etapa` con `'resumen'`;
+  - un `DO $$` que verifique las 3 columnas, el CHECK y la etapa.
+
+  Actualizar igual `schema_init.sql`: columnas en `convocatorias`, CHECK y comentario `-- 'resumen': migrations/013`.
+
+  Verificar en una base desechable (`createdb` temporal + `schema_init.sql`):
+  - la migración se ejecuta dos veces sin error e imprime OK;
+  - un UPDATE con solo `titulo` relleno falla por el CHECK;
+  - un INSERT en `errores_procesamiento` con etapa `resumen` entra.
+- [ ] 1.2 Con aprobación explícita del usuario y tras `pg_dump`, aplicar la 013 a la base local. Verificar con `\d convocatorias` y con `SELECT count(*) FROM convocatorias WHERE titulo IS NOT NULL` = 0.
+
+## 2. Módulo `keywords/resumen.py`
+
+- [x] 2.1 Crear `keywords/resumen.py` con:
+  - `INSTRUCCIONES`: título ≤ 90 caracteres sin fórmulas administrativas; resumen de 2–3 frases en lenguaje llano; siempre en español; prohibido mencionar datos que no estén en la entrada; JSON `{"titulo", "resumen"}`;
+  - `ESQUEMA_LLM`, `VERSION_PROMPT = "1"`, `MODELO_LLM` (env `RESUMEN_MODELO`, por defecto `bloques.MODELO_LLM`) y `version()`;
+  - `MAX_TEXTO_BLOQUE`, `BLOQUES_ENTRADA = ('objeto', 'beneficiarios', 'cuantia')` y `ESPERA_DIAS = 2`;
+  - `entrada(meta, fragmentos)`, `normalizar(salida)` y `resumir_llm(meta, fragmentos, modelo=None, url=None)`. Esta última importa `OLLAMA_URL`, `OllamaNoDisponible` y `comprobar_ollama` de `keywords/bloques.py`, lanza `OllamaNoDisponible` ante un `ConnectionError` y propaga cualquier otro fallo.
+
+  Verificar con `tests/test_resumen.py`, sin Ollama:
+  - `entrada` incluye los metadatos que no son NULL y omite los NULL;
+  - corta cada bloque a `MAX_TEXTO_BLOQUE`, ignora bloques fuera de `BLOQUES_ENTRADA` y funciona sin fragmentos;
+  - `normalizar` recorta un título de 120 caracteres a ≤ 90 sin partir una palabra y colapsa espacios;
+  - `normalizar` lanza `ValueError` con un título o un resumen vacíos;
+  - `resumir_llm` con `requests.post` simulado envía `format`, `temperature 0` y `think False`, y traduce `ConnectionError` a `OllamaNoDisponible`;
+  - `version()` cambia al cambiar el modelo.
+- [ ] 2.2 Ensayo del prompt contra Ollama real con 50–100 convocatorias (`--ensayo`, ver 3.3) y lectura a mano con el usuario: que no se invente datos, que el título sea ≤ 90 y no administrativo, y que las convocatorias en catalán o gallego salgan en español. Ajustar `INSTRUCCIONES`, y subir `VERSION_PROMPT` si cambian, hasta tener el visto bueno. Verificar con el CSV revisado y aprobado.
+
+## 3. Tarea `resumirConvocatorias.py`
+
+- [x] 3.1 Crear `resumirConvocatorias.py`:
+  - argumentos `--desde` (obligatoria, AAAA-MM-DD), `--limite`, `--lote` (50), `--hilos` (8), `--codigo` y `--ensayo CSV`;
+  - consulta de pendientes y listas: `titulo IS NULL`, `created_at >= desde`, regla de espera de design.md §4 y exclusión por `SQL_EXCLUIDOS` (≥ 3 errores `resumen` pendientes), recorrida por `id` en lotes;
+  - consulta por lote de metadatos (con nombres de órgano y catálogos) y de fragmentos de los 3 bloques;
+  - resumen en paralelo y `UPDATE … WHERE c.titulo IS NULL` con commit por lote;
+  - registro de fallos con etapa `resumen`;
+  - `[AVISO]` y código 0 si Ollama no está o cae;
+  - log por lote;
+  - `ejecutar(conn, ejecucion, args, resumir=…, comprobar=…)` inyectable;
+  - `main()` con dos conexiones (transaccional + autocommit para `Ejecucion`) y solo lectura en el ensayo.
+- [x] 3.2 Añadir `Ejecucion.resolver_resumenes()` en `keywords/registro_errores.py` (pendientes `resumen` cuya convocatoria tiene `titulo` → `resuelto`) y llamarlo al final de `main()` cuando no es ensayo. Verificar con un caso nuevo en `tests/test_registro_errores.py`: el SQL filtra `etapa = 'resumen'` y que la convocatoria tenga `titulo`.
+- [x] 3.3 Verificar con `tests/test_resumir_convocatorias.py`, con conexión, selector y LLM falsos como en `tests/test_clasificar_bloques.py`:
+  - sin `--desde`, `SystemExit` antes de conectar;
+  - un UPDATE y un commit por lote, con la guarda `titulo IS NULL` en el SQL;
+  - el fallo de una convocatoria registra `resumen` con `convocatoria_id`, `codigo_bdns` y `contexto` (modelo y versión), y las demás se guardan;
+  - si Ollama no responde: aviso, código 0, sin escrituras ni errores registrados;
+  - si Ollama cae a mitad: se guarda lo ya hecho y para con código 0;
+  - el ensayo escribe el CSV y no hace commits ni registra errores;
+  - `--limite` se respeta;
+  - el SQL de pendientes contiene el corte por `created_at`, `estado_vigencia <> 'Abierta'`, el plazo de `ESPERA_DIAS` y la exclusión por intentos.
+
+  Ejecutar `python -m unittest discover tests` en verde.
+- [ ] 3.4 Prueba en la base local (tras 1.2 y 2.2), con aprobación del usuario: `python resumirConvocatorias.py --desde <ayer> --limite 20`. Verificar:
+  - que las convocatorias resumidas tienen las 3 columnas;
+  - que una segunda ejecución no vuelve a enviar esas convocatorias al modelo;
+  - que una convocatoria con `created_at` anterior al corte sigue con `titulo` NULL;
+  - que, después de `convRecientes.py`, una convocatoria resumida conserva su `titulo`.
+
+## 4. Proceso diario y documentación
+
+- [ ] 4.1 `ejecutar_ingesta.bat`:
+  - paso `6/7 resumirConvocatorias` tras `clasificarBloques` con `--desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN%`;
+  - la estandarización pasa a `7/7`;
+  - variables `RESUMEN_DESDE` (día del despliegue − 1) y `LIMITE_RESUMEN=1000`, comentadas;
+  - cabecera con el orden actualizado.
+
+  Verificar ejecutando `ejecutar_ingesta.bat` (con aprobación del usuario) y comprobando en la salida que el paso 6/7 va entre `clasificarBloques` y la estandarización.
+- [x] 4.2 `CLAUDE.md`:
+  - sección "Título y resumen de convocatorias (Ollama local)": qué hace, `--desde` obligatoria, nunca sobrescribe, espera de 2 días, Ollama apagado → código 0, etapa `resumen` y la versión;
+  - entradas en "Mapa del código" para `resumirConvocatorias.py` y `keywords/resumen.py`;
+  - `schema_init.sql` incluye la 013;
+  - trampa a no repetir: no añadir `titulo` ni `resumen` al UPSERT de `datBBDD.py`, y no copiar el prompt fuera de `keywords/resumen.py`.
+
+  Verificar releyendo que los comandos documentados coinciden con los argumentos de la tarea.

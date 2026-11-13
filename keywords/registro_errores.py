@@ -19,7 +19,10 @@ Etapas (ver migrations/010_errores_procesamiento.sql):
 - bloque: fallo al clasificar un fragmento con el LLM (clasificarBloques.py;
   contexto.chunk_id). Lo cierra la pasada que lo clasifica, o el borrado del
   fragmento (pasa a 'descartado'). Necesita la migración 012.
-- no reprocesables: listado, cierre, historial_v9.
+- resumen: fallo al generar el título y el resumen de una convocatoria con el
+  LLM (resumirConvocatorias.py). Lo cierra la ejecución que la resume.
+  Necesita la migración 013.
+- no reprocesables: listado, cierre, historial_v9, bloque, resumen.
 
 Solo depende de la biblioteca estándar y de keywords/db.py: la imagen docker
 de la ingesta de documentos también lo copia.
@@ -165,6 +168,17 @@ class Ejecucion:
                               WHERE dc.id = (e.contexto->>'chunk_id')::bigint)
               RETURNING e.id''',
             ('descartado', self.id))
+
+    def resolver_resumenes(self) -> int:
+        """resumirConvocatorias.py: los pendientes de 'resumen' cuya convocatoria
+        ya tiene título se resuelven."""
+        return self._cerrar(
+            _SQL_CERRAR + '''
+              AND e.etapa = 'resumen'
+              AND EXISTS (SELECT 1 FROM convocatorias c
+                          WHERE c.id = e.convocatoria_id AND c.titulo IS NOT NULL)
+              RETURNING e.id''',
+            ('resuelto', self.id))
 
     def _cerrar(self, sql: str, data: tuple) -> int:
         """Devuelve cuántos errores cerró (0 si el UPDATE falla: nunca lanza)."""
