@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     fecha_recepcion       DATE NOT NULL,
     fecha_inicio_solicitud DATE,
     fecha_fin_solicitud   DATE,
+    -- Origen de cada fecha (migración 014): bdns | texto | calculada; NULL sin fecha.
+    fecha_inicio_origen   TEXT CONSTRAINT convocatorias_fecha_inicio_origen_check
+                              CHECK (fecha_inicio_origen IN ('bdns', 'texto', 'calculada')),
+    fecha_fin_origen      TEXT CONSTRAINT convocatorias_fecha_fin_origen_check
+                              CHECK (fecha_fin_origen IN ('bdns', 'texto', 'calculada')),
     text_inicio           TEXT,
     text_fin              TEXT,
     abierto_indefinido    BOOLEAN NOT NULL DEFAULT FALSE,

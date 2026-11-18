@@ -342,5 +342,32 @@ class FaseTest(unittest.TestCase):
         fn.assert_not_called()
 
 
+class FilaUpsertTest(unittest.TestCase):
+    """La fila del UPSERT lleva el origen de cada fecha junto a su columna."""
+
+    def fila(self, **fechas):
+        dat = {'id': 7, 'codigoBDNS': 940001, 'descripcion': 'Ayudas', 'fechaRecepcion': '2026-11-11',
+               'organo': {'nivel1': 'ESTADO', 'nivel2': 'MINISTERIO', 'nivel3': 'DG'},
+               'textFin': '15 días hábiles', 'textInicio': None, **fechas}
+        with mock.patch.object(datBBDD, 'buscar_organo_id', return_value=1), \
+                mock.patch.object(datBBDD, 'buscar_o_insertar_catalogo', return_value=None):
+            fila = datBBDD._fila_upsert(dat, db=None)
+        columnas = [c.strip() for c in datBBDD._SQL_UPSERT.split('(', 1)[1].split(')', 1)[0].split(',')]
+        self.assertEqual(len(fila) + 2, len(columnas))       # procesada y fuente van fijas en la plantilla
+        self.assertEqual(datBBDD._PLANTILLA_UPSERT.count('%s'), len(fila))
+        return dict(zip(columnas, fila))
+
+    def test_fin_calculado_e_inicio_de_bdns(self):
+        f = self.fila(fechaInicioSolicitud='2026-11-20')
+        self.assertEqual((f['fecha_inicio_origen'], f['fecha_fin_origen']), ('bdns', 'calculada'))
+        self.assertEqual(f['fecha_fin_solicitud'].date().isoformat(), '2026-12-11')
+
+    def test_sin_fechas(self):
+        f = self.fila(textFin='NO PROCEDE')
+        self.assertEqual((f['fecha_inicio_solicitud'], f['fecha_inicio_origen'],
+                          f['fecha_fin_solicitud'], f['fecha_fin_origen']), (None, None, None, None))
+        self.assertIn('fecha_fin_origen       = EXCLUDED.fecha_fin_origen', datBBDD._SQL_UPSERT)
+
+
 if __name__ == '__main__':
     unittest.main()

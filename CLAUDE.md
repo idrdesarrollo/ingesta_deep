@@ -108,7 +108,17 @@ sí se aplican; el LLM lo intenta al día siguiente).
   mismo camino que la carga (`procesar_convocatorias`).
 - `keywords/resolucion_fechas.py` — parseo de fechas en texto libre (es/ca/gl) y
   cálculo de `estadoVigencia`. Sin dependencias de BD: testeable
-  en aislado. `datBBDD.py` solo llama a `resolver_fechas()`/`format_fecha()`.
+  en aislado. `datBBDD.py` y `updateConvoca.py` solo llaman a
+  `resolver_fechas()`/`format_fecha()`. Duraciones en cifras, en letra y
+  mixtas («Quince (15) días») y ordinales («décimo día hábil») con una sola
+  gramática (`_duracion`), contadas desde la base que diga su referencia
+  (`_referencia`: publicación → recepción; inicio; nada → inicio o
+  recepción; otro hecho → sin fecha). Tests: `tests/test_resolucion_fechas.py`.
+  **La fecha de BDNS manda:** si BDNS da inicio y fin se usan esas; solo se
+  calcula la que deja vacía. Devuelve el origen de cada fecha
+  (`inicioOrigen`/`finOrigen`: `bdns`, `texto` o `calculada`), que el UPSERT
+  guarda en `fecha_inicio_origen`/`fecha_fin_origen` (migración 014) para que
+  el usuario final distinga una fecha de BDNS de una calculada.
 - `resolverHistorial.py` — tarea aparte (su propio horario en el scheduler)
   que resuelve `scoring_results.v9_estado='pendiente'/'error'` por lotes,
   con caché (`historial_cache`) y throttling. Nunca se llama desde la
@@ -130,6 +140,15 @@ sí se aplican; el LLM lo intenta al día siguiente).
 - `scripts/backfill_id_bdns_nivel3.py` — backfill de `organos.id_bdns_nivel3`
   para órganos creados antes de la migración 008. Se ejecuta fuera del robot
   (psycopg2 directo). Idempotente (`WHERE id_bdns_nivel3 IS NULL`).
+- `scripts/recalcular_plazos.py` — de una vez, sin pedir nada a BDNS: pone el
+  origen de las fechas ya guardadas (coincide con lo que el analizador
+  anterior, `ee31e90` vía `git show`, o el actual sacan de los textos →
+  `calculada`/`texto`; si no → `bdns`) y recalcula las fechas de plazo que el
+  analizador antiguo estimó mal (fin NULL, o fin = recepción + 1 con una
+  duración en `text_fin`, nunca si ese fin es `bdns`). Toca solo las dos
+  fechas, sus orígenes y `estado_vigencia`. Ensayo por defecto (solo
+  lectura, `--csv` obligatorio); escribe solo con `--aplicar`, y su CSV
+  guarda los valores anteriores para deshacer. Corre en el `.venv`.
 
 ## V9 desacoplado de la ingesta (historial de recurrencia)
 `buscar_historial_previo()` hace 1-3 llamadas HTTP a BDNS por convocatoria.
@@ -181,7 +200,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011 y 012, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012 y 014, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con
@@ -211,9 +230,25 @@ y la fragilidad de matching que esto resolvió.
 - Los fragmentos anteriores al arreglo de `trocear()` tienen desfase: su
   `seccion` suele ser el título que abre el fragmento SIGUIENTE. Por eso las
   reglas exigen el título dentro del texto.
+- Plazos en texto (`resolucion_fechas.py`): no añadir otra regex de duración;
+  se extienden las tablas de `_duracion` (antes había cuatro regex con huecos
+  distintos y 2.161 convocatorias quedaron cerradas o sin datos por error).
+  La regla «día siguiente» solo vale para textos SIN duración: como último
+  recurso convertía cualquier plazo no entendido en fin = recepción + 1. En
+  `text_inicio` una duración solo cuenta si es una espera («transcurridos 5
+  días…»); si no, es la longitud del plazo y no se usa para el inicio.
 
 ## Reglas para Claude Code
 - Preguntar antes de modificar el esquema de la BD.
+- **Nunca ejecutar SQL que cambie la base: lo ejecuta siempre el usuario.**
+  Esto incluye:
+  - migraciones y cualquier script `.sql` (`psql -f`…);
+  - `INSERT`, `UPDATE`, `DELETE` y DDL sueltos;
+  - los scripts que escriben en la base (`--aplicar` y similares).
+
+  Claude prepara el archivo o el comando, explica qué hace y se lo da al
+  usuario para que lo lance él. Las consultas de solo lectura (`SELECT`, ensayos
+  en sesión de solo lectura) sí puede ejecutarlas.
 - Trabajar en rama de git; mostrar el diff y esperar aprobación.
 - Nunca commitear credenciales ni el DSN: van en `.env` (ignorado por git) o por variable de entorno.
 - Antes de una migración o un backfill: recordar `pg_dump`.

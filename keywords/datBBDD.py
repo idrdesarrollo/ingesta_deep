@@ -274,6 +274,7 @@ _SQL_UPSERT = '''
         descripcion, descripcion_leng, tipo_convocatoria, sede_electronica,
         presupuesto_total, fecha_recepcion,
         fecha_inicio_solicitud, fecha_fin_solicitud,
+        fecha_inicio_origen, fecha_fin_origen,
         text_inicio, text_fin, abierto_indefinido, estado_vigencia,
         bases_reguladoras, url_bases_reguladoras,
         publica_diario_oficial, ayuda_estado,
@@ -290,6 +291,8 @@ _SQL_UPSERT = '''
         presupuesto_total      = EXCLUDED.presupuesto_total,
         fecha_inicio_solicitud = EXCLUDED.fecha_inicio_solicitud,
         fecha_fin_solicitud    = EXCLUDED.fecha_fin_solicitud,
+        fecha_inicio_origen    = EXCLUDED.fecha_inicio_origen,
+        fecha_fin_origen       = EXCLUDED.fecha_fin_origen,
         text_inicio            = EXCLUDED.text_inicio,
         text_fin               = EXCLUDED.text_fin,
         abierto_indefinido     = EXCLUDED.abierto_indefinido,
@@ -302,7 +305,7 @@ _SQL_UPSERT = '''
         updated_at             = NOW()
 '''
 _PLANTILLA_UPSERT = (
-    '(' + ', '.join(['%s'] * 22)
+    '(' + ', '.join(['%s'] * 24)
     + ', CAST(%s AS integer[]), CAST(%s AS integer[]), CAST(%s AS integer[]),'
       " CAST(%s AS integer[]), CAST(%s AS integer[]), FALSE, 'bdns')"
 )
@@ -372,6 +375,8 @@ def _fila_upsert(dat, db: Database) -> tuple:
         fecha_recepcion,
         fechas['fechaInicio'],
         fechas['fechaFin'],
+        fechas['inicioOrigen'],
+        fechas['finOrigen'],
         fechas['textInicioOriginal'],
         fechas['textFinOriginal'],
         bool(dat.get('abierto', False)),
