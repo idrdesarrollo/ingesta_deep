@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     titulo                TEXT,
     resumen               TEXT,
     resumen_version       TEXT,                 -- prompt + modelo que las generó
+    -- Objetivo según las bases (015): mismo UPDATE que el resumen; sin bases o sin cita, NULL.
+    objetivo              TEXT,
+    objetivo_fuentes      BIGINT[],             -- ids de documento_chunks citados (sin FK)
 
     procesada             BOOLEAN NOT NULL DEFAULT FALSE,
     fuente                TEXT NOT NULL DEFAULT 'bdns',
@@ -115,7 +118,10 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT chk_conv_resumen CHECK (
-        (titulo IS NULL) = (resumen IS NULL) AND (titulo IS NULL) = (resumen_version IS NULL))
+        (titulo IS NULL) = (resumen IS NULL) AND (titulo IS NULL) = (resumen_version IS NULL)),
+    CONSTRAINT chk_conv_objetivo CHECK (
+        (objetivo IS NULL) = (objetivo_fuentes IS NULL)
+        AND (objetivo IS NULL OR (titulo IS NOT NULL AND cardinality(objetivo_fuentes) >= 1)))
 );
 
 -- Listado principal del dashboard (index-only scan, solo procesadas)

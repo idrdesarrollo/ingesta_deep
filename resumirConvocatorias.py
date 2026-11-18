@@ -1,8 +1,10 @@
-"""Título corto y resumen de las convocatorias nuevas (migración 013).
+"""Título corto, resumen y objetivo de las convocatorias nuevas (migraciones 013 y 015).
 
-Rellena convocatorias.titulo, resumen y resumen_version con un LLM local
-(Ollama, keywords/resumen.py) a partir de los metadatos de BDNS y del comienzo
-de los fragmentos de los bloques objeto, beneficiarios y cuantia.
+Rellena convocatorias.titulo, resumen, resumen_version, objetivo y
+objetivo_fuentes con un LLM local (Ollama, keywords/resumen.py) a partir de
+los metadatos de BDNS y del comienzo de los fragmentos de los bloques objeto,
+beneficiarios y cuantia. El objetivo sale solo de esos fragmentos, con los
+ids de los que cita (objetivo_fuentes); sin fragmentos o sin cita, NULL.
 
 - Solo convocatorias nuevas: sin titulo y con created_at >= --desde
   (obligatoria). Las anteriores no se tocan nunca.
@@ -88,8 +90,8 @@ SQL_LOTE = f"""
     ORDER BY c.id LIMIT %(lote)s"""
 
 SQL_FRAGMENTOS = """
-    SELECT convocatoria_id, bloque, texto FROM (
-        SELECT dc.convocatoria_id, dc.bloque, dc.texto, dc.documento_id, dc.orden,
+    SELECT convocatoria_id, id, bloque, texto FROM (
+        SELECT dc.convocatoria_id, dc.id, dc.bloque, dc.texto, dc.documento_id, dc.orden,
                row_number() OVER (PARTITION BY dc.convocatoria_id, dc.bloque
                                   ORDER BY dc.documento_id, dc.orden) AS n
         FROM documento_chunks dc
@@ -99,12 +101,15 @@ SQL_FRAGMENTOS = """
 
 SQL_ACTUALIZAR = """
     UPDATE convocatorias c
-    SET titulo = v.titulo, resumen = v.resumen, resumen_version = v.version
-    FROM (VALUES %s) AS v(id, titulo, resumen, version)
+    SET titulo = v.titulo, resumen = v.resumen, resumen_version = v.version,
+        objetivo = v.objetivo, objetivo_fuentes = v.fuentes
+    FROM (VALUES %s) AS v(id, titulo, resumen, version, objetivo, fuentes)
     WHERE c.id = v.id AND c.titulo IS NULL"""
 
 CAMPOS_CSV = ["id", "codigo_bdns", "estado_vigencia", "bloques", "descripcion",
-              "titulo", "resumen", "resumen_version"]
+              "titulo", "resumen", "objetivo", "objetivo_fuentes", "texto_citado",
+              "resumen_version"]
+MAX_CITADO = 300          # caracteres de cada fragmento citado en el CSV de ensayo
 
 
 class Selector:
@@ -133,8 +138,8 @@ class Selector:
                                               bloques=list(resumen.BLOQUES_ENTRADA),
                                               max_fragmentos=MAX_FRAGMENTOS))
         fragmentos = {}
-        for conv_id, bloque, texto in self.cur.fetchall():
-            fragmentos.setdefault(conv_id, []).append((bloque, texto))
+        for conv_id, id_, bloque, texto in self.cur.fetchall():
+            fragmentos.setdefault(conv_id, []).append((id_, bloque, texto))
         for f in filas:
             f["fragmentos"] = fragmentos.get(f["id"], [])
         return filas
@@ -167,7 +172,7 @@ class Salida:
 
     def __init__(self, conn, ejecucion, csv_path=None):
         self.conn, self.ejecucion = conn, ejecucion
-        self.guardadas, self.errores = 0, 0
+        self.guardadas, self.errores, self.con_objetivo = 0, 0, 0
         self.version = resumen.version()
         self._csv = None
         if csv_path:
@@ -176,19 +181,25 @@ class Salida:
             self._csv.writeheader()
 
     def guardar(self, salida, fallos):
+        self.con_objetivo += sum(1 for *_, objetivo, _ in salida if objetivo)
         if self._csv:
-            for f, titulo, resumen_ in salida:
+            for f, titulo, resumen_, objetivo, fuentes in salida:
+                textos = {i: t for i, _, t in f["fragmentos"]}
                 self._csv.writerow(dict(
                     id=f["id"], codigo_bdns=f["codigo_bdns"], estado_vigencia=f["estado_vigencia"],
-                    bloques=",".join(sorted({b for b, _ in f["fragmentos"]})),
+                    bloques=",".join(sorted({b for _, b, _ in f["fragmentos"]})),
                     descripcion=f["descripcion"], titulo=titulo, resumen=resumen_,
+                    objetivo=objetivo or "", objetivo_fuentes=",".join(map(str, fuentes or ())),
+                    texto_citado=" | ".join(" ".join(str(textos[i]).split())[:MAX_CITADO]
+                                            for i in fuentes or ()),
                     resumen_version=self.version))
             self.guardadas += len(salida)
         elif salida:
             with self.conn.cursor() as cur:
                 execute_values(cur, SQL_ACTUALIZAR,
-                               [(f["id"], t, r, self.version) for f, t, r in salida],
-                               template="(%s::bigint, %s::text, %s::text, %s::text)",
+                               [(f["id"], t, r, self.version, o, fu) for f, t, r, o, fu in salida],
+                               template="(%s::bigint, %s::text, %s::text, %s::text, %s::text,"
+                                        " %s::bigint[])",
                                page_size=len(salida))
                 self.guardadas += cur.rowcount
             self.conn.commit()
@@ -258,7 +269,8 @@ def ejecutar(conn, ejecucion, args, resumir=resumen.resumir_llm, comprobar=resum
         return 0
     finally:
         cur.close()
-        print(f"Convocatorias resumidas: {salida.guardadas} · con error: {salida.errores}")
+        print(f"Convocatorias resumidas: {salida.guardadas} (con objetivo: {salida.con_objetivo})"
+              f" · con error: {salida.errores}")
         salida.cerrar(args.ensayo)
 
 
@@ -277,7 +289,7 @@ def _positivo(texto: str) -> int:
 
 
 def argumentos(argv=None):
-    p = argparse.ArgumentParser(description="Título corto y resumen de las convocatorias nuevas.")
+    p = argparse.ArgumentParser(description="Título corto, resumen y objetivo de las convocatorias nuevas.")
     p.add_argument("--desde", type=_fecha, required=True, metavar="AAAA-MM-DD",
                    help="solo convocatorias que entraron en la base (created_at) desde esta fecha")
     p.add_argument("--limite", type=_positivo, help="máximo de convocatorias en esta ejecución")

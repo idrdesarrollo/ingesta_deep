@@ -73,8 +73,11 @@ call :inicio "5/7 clasificarBloques"
 "%PYTHON%" clasificarBloques.py --pasada diaria --desde-id %BLOQUES_DESDE_ID% --limite %LIMITE_BLOQUES% || goto :fallo
 
 rem Después de clasificarBloques: comparte la GPU y usa los bloques de los fragmentos.
-call :inicio "6/7 resumirConvocatorias"
-"%PYTHON%" resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN% || goto :fallo
+rem DESACTIVADO hasta cerrar resumen-titulo-convocatorias (objetivo + visto bueno
+rem del prompt, tarea 4.1): el resumen se escribe una sola vez y no se regenera.
+rem call :inicio "6/7 resumirConvocatorias"
+rem "%PYTHON%" resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN% || goto :fallo
+echo [%date% %time%] ----- 6/7 resumirConvocatorias: DESACTIVADO (ver ejecutar_ingesta.bat) -----
 
 call :inicio "7/7 estandarizarConvocatorias"
 "%PYTHON%" estandarizarConvocatorias.py --pendientes --limite %LIMITE_ESTANDARIZACION% || goto :fallo

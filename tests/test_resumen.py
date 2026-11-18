@@ -78,23 +78,38 @@ class EntradaTest(unittest.TestCase):
 
     def test_bloques_cortados_y_filtrados(self):
         largo = "palabra " * 500
-        texto = resumen.entrada(meta(), [("objeto", "Objeto:  digitalizar\ncomercios"),
-                                         ("cuantia", largo), ("justificacion", "facturas")])
-        self.assertIn("TEXTO DE LAS BASES (objeto)\nObjeto: digitalizar comercios", texto)
+        texto = resumen.entrada(meta(), [(1, "objeto", "Objeto:  digitalizar\ncomercios"),
+                                         (2, "cuantia", largo), (3, "justificacion", "facturas")])
+        self.assertIn("TEXTO DE LAS BASES (objeto)\n[F1] Objeto: digitalizar comercios", texto)
         self.assertNotIn("facturas", texto)
         self.assertNotIn("No hay texto de las bases", texto)
-        cuantia = texto.split("TEXTO DE LAS BASES (cuantia)\n", 1)[1]
+        cuantia = texto.split("TEXTO DE LAS BASES (cuantia)\n[F2] ", 1)[1]
         self.assertEqual(len(cuantia), resumen.MAX_TEXTO_BLOQUE)
 
-    def test_bloques_en_orden_fijo(self):
-        texto = resumen.entrada(meta(), [("cuantia", "c"), ("objeto", "o")])
+    def test_bloques_en_orden_fijo_y_numerados_en_ese_orden(self):
+        texto = resumen.entrada(meta(), [(1, "cuantia", "c"), (2, "objeto", "o1"), (3, "objeto", "o2")])
         self.assertLess(texto.index("(objeto)"), texto.index("(cuantia)"))
+        self.assertIn("(objeto)\n[F1] o1\n[F2] o2\n\nTEXTO DE LAS BASES (cuantia)\n[F3] c", texto)
+
+    def test_sin_fragmentos_pide_objetivo_vacio(self):
+        self.assertIn("deja el objetivo vacío", resumen.entrada(meta()))
+
+
+class SeleccionTest(unittest.TestCase):
+    def test_tope_por_bloque_y_sin_numerar_lo_que_no_cabe(self):
+        media = "x" * (resumen.MAX_TEXTO_BLOQUE - 100)
+        vistos = resumen.seleccion([(1, "objeto", media), (2, "objeto", "y" * 300),
+                                    (3, "objeto", "no cabe"), (4, "cuantia", "c"),
+                                    (5, "objeto", "  "), (6, "plazos", "p")])
+        self.assertEqual([i for i, *_ in vistos], [1, 2, 4])
+        self.assertEqual(len(vistos[1][2]), 100)
+        self.assertEqual(sum(len(t) for _, b, t in vistos if b == "objeto"), resumen.MAX_TEXTO_BLOQUE)
 
 
 class NormalizarTest(unittest.TestCase):
     def test_titulo_largo_sin_partir_palabras(self):
         titulo = " ".join(["subvenciones"] * 10)            # 129 caracteres
-        t, _ = resumen.normalizar({"titulo": titulo, "resumen": "Algo."})
+        t, *_ = resumen.normalizar({"titulo": titulo, "resumen": "Algo."})
         self.assertLessEqual(len(t), resumen.MAX_TITULO)
         self.assertTrue(titulo.startswith(t))
         self.assertTrue(t.endswith("subvenciones"))
@@ -102,11 +117,11 @@ class NormalizarTest(unittest.TestCase):
     def test_titulo_recortado_no_acaba_en_preposicion(self):
         titulo = ("Subvenciones para certificación de productos y servicios de turismo de "
                   "naturaleza en Andalucía oriental")
-        t, _ = resumen.normalizar({"titulo": titulo, "resumen": "Algo."})
+        t, *_ = resumen.normalizar({"titulo": titulo, "resumen": "Algo."})
         self.assertEqual(t, "Subvenciones para certificación de productos y servicios de turismo de naturaleza")
 
     def test_colapsa_espacios_y_quita_comillas(self):
-        t, r = resumen.normalizar({"titulo": ' "Ayudas  al\ncomercio." ', "resumen": " Una.\n\n Dos. "})
+        t, r, *_ = resumen.normalizar({"titulo": ' "Ayudas  al\ncomercio." ', "resumen": " Una.\n\n Dos. "})
         self.assertEqual(t, "Ayudas al comercio")
         self.assertEqual(r, "Una. Dos.")
 
@@ -116,6 +131,45 @@ class NormalizarTest(unittest.TestCase):
                 resumen.normalizar(salida)
 
 
+class ObjetivoTest(unittest.TestCase):
+    IDS = [101, 102, 103]
+
+    def norm(self, objetivo="Impulsar la digitalización del comercio.", citas=(1,), ids=IDS):
+        return resumen.normalizar({"titulo": "T", "resumen": "R.", "objetivo": objetivo,
+                                   "objetivo_citas": list(citas)}, ids)[2:]
+
+    def test_citas_pasan_a_ids_de_fragmento_sin_repetir(self):
+        self.assertEqual(self.norm(citas=(3, 1, 3)),
+                         ("Impulsar la digitalización del comercio.", [103, 101]))
+
+    def test_citas_a_fragmentos_que_no_se_dieron_se_quitan(self):
+        self.assertEqual(self.norm(citas=(0, 4, True, "2", 2))[1], [102])
+
+    def test_sin_cita_valida_no_hay_objetivo(self):
+        for citas in ((), (0, 9), (True,)):
+            with self.subTest(citas=citas):
+                self.assertEqual(self.norm(citas=citas), (None, None))
+
+    def test_sin_fragmentos_no_hay_objetivo_aunque_cite(self):
+        self.assertEqual(self.norm(citas=(1,), ids=[]), (None, None))
+
+    def test_objetivo_vacio_o_ausente(self):
+        self.assertEqual(self.norm(objetivo="  "), (None, None))
+        self.assertEqual(resumen.normalizar({"titulo": "T", "resumen": "R."}, self.IDS)[2:],
+                         (None, None))
+
+    def test_objetivo_largo_se_corta_en_una_frase(self):
+        frase = "Fomentar la innovación en las pymes del sector. "
+        objetivo, _ = self.norm(objetivo=frase * 20)
+        self.assertLessEqual(len(objetivo), resumen.MAX_OBJETIVO)
+        self.assertTrue(objetivo.endswith("sector."))
+
+    def test_objetivo_largo_sin_frases_se_corta_en_palabra(self):
+        objetivo, _ = self.norm(objetivo="ayudas " * 200)
+        self.assertLessEqual(len(objetivo), resumen.MAX_OBJETIVO + 1)
+        self.assertTrue(objetivo.endswith("ayudas…"))
+
+
 class LlamadaTest(unittest.TestCase):
     def _respuesta(self, contenido):
         r = mock.Mock()
@@ -123,9 +177,12 @@ class LlamadaTest(unittest.TestCase):
         return r
 
     def test_cuerpo_de_la_peticion(self):
+        contenido = {"titulo": "T", "resumen": "R.", "objetivo": "O.", "objetivo_citas": [2]}
         with mock.patch.object(resumen.requests, "post",
-                               return_value=self._respuesta({"titulo": "T", "resumen": "R."})) as post:
-            self.assertEqual(resumen.resumir_llm(meta(), [("objeto", "o")], url="http://x"), ("T", "R."))
+                               return_value=self._respuesta(contenido)) as post:
+            self.assertEqual(resumen.resumir_llm(meta(), [(7, "cuantia", "c"), (9, "objeto", "o")],
+                                                 url="http://x"),
+                             ("T", "R.", "O.", [7]))            # [F2] es el de cuantía (orden fijo)
         url, = post.call_args.args
         cuerpo = post.call_args.kwargs["json"]
         self.assertEqual(url, "http://x/api/chat")

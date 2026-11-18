@@ -17,6 +17,9 @@
   - un INSERT en `errores_procesamiento` con etapa `resumen` entra.
 - [x] 1.2 Con aprobación explícita del usuario y tras `pg_dump`, aplicar la 013 a la base local. Verificar con `\d convocatorias` y con `SELECT count(*) FROM convocatorias WHERE titulo IS NOT NULL` = 0.
 
+- [x] 1.3 Crear `migrations/015_convocatorias_objetivo.sql` (cabecera, `BEGIN`/`COMMIT`, `objetivo TEXT`, `objetivo_fuentes BIGINT[]`, `chk_conv_objetivo` y `DO $$` de verificación) y actualizar igual `schema_init.sql`.
+- [ ] 1.4 (usuario) Tras `pg_dump`, aplicar la 015. Verificar con `\d convocatorias` que están las dos columnas y el CHECK.
+
 ## 2. Módulo `keywords/resumen.py`
 
 - [x] 2.1 Crear `keywords/resumen.py` con:
@@ -32,7 +35,8 @@
   - `normalizar` lanza `ValueError` con un título o un resumen vacíos;
   - `resumir_llm` con `requests.post` simulado envía `format`, `temperature 0` y `think False`, y traduce `ConnectionError` a `OllamaNoDisponible`;
   - `version()` cambia al cambiar el modelo.
-- [ ] 2.2 Ensayo del prompt contra Ollama real con 50–100 convocatorias (`--ensayo`, ver 3.3) y lectura a mano con el usuario: que no se invente datos, que el título sea ≤ 90 y no administrativo, y que las convocatorias en catalán o gallego salgan en español. Ajustar `INSTRUCCIONES`, y subir `VERSION_PROMPT` si cambian, hasta tener el visto bueno. Verificar con el CSV revisado y aprobado.
+- [x] 2.3 Objetivo con citas (design.md §10): `seleccion()` numera los fragmentos `[F1]`…; el esquema y el prompt piden `objetivo` y `objetivo_citas`; `normalizar(salida, ids)` devuelve `(titulo, resumen, objetivo, objetivo_fuentes)` y deja el objetivo en NULL sin cita válida; `VERSION_PROMPT = "3"`. En la tarea: los fragmentos llevan su id, el UPDATE escribe `objetivo` y `objetivo_fuentes`, y el CSV de ensayo trae `objetivo`, `objetivo_fuentes` y `texto_citado`. Verificado con `tests/test_resumen.py` y `tests/test_resumir_convocatorias.py` en verde.
+- [ ] 2.2 Ensayo del prompt contra Ollama real con 50–100 convocatorias (`--ensayo`, ver 3.3) y lectura a mano con el usuario: que no se invente datos, que el título sea ≤ 90 y no administrativo, que las convocatorias en catalán o gallego salgan en español, y que el objetivo diga la finalidad y sus citas (`texto_citado`) la justifiquen. Ajustar `INSTRUCCIONES`, y subir `VERSION_PROMPT` si cambian, hasta tener el visto bueno. Verificar con el CSV revisado y aprobado.
 
 ## 3. Tarea `resumirConvocatorias.py`
 
@@ -59,7 +63,7 @@
 
   Ejecutar `python -m unittest discover tests` en verde.
 - [ ] 3.4 Prueba en la base local (tras 1.2 y 2.2), con aprobación del usuario: `python resumirConvocatorias.py --desde <ayer> --limite 20`. Verificar:
-  - que las convocatorias resumidas tienen las 3 columnas;
+  - que las convocatorias resumidas tienen las 3 columnas, y `objetivo` con `objetivo_fuentes` las que tienen bases;
   - que una segunda ejecución no vuelve a enviar esas convocatorias al modelo;
   - que una convocatoria con `created_at` anterior al corte sigue con `titulo` NULL;
   - que, después de `convRecientes.py`, una convocatoria resumida conserva su `titulo`.

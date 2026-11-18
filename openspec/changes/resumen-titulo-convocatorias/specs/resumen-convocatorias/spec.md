@@ -26,6 +26,23 @@ El título y el resumen SHALL estar en español aunque la convocatoria esté en 
 - **WHEN** el modelo devuelve un título de 120 caracteres
 - **THEN** se guarda recortado a 90 caracteres como mucho, sin cortar una palabra
 
+### Requirement: Objetivo de la convocatoria con sus fuentes
+Cada convocatoria SHALL poder guardar un `objetivo` (la finalidad de la convocatoria según sus bases, hasta 500 caracteres, en español) y `objetivo_fuentes` (los ids de `documento_chunks` que lo justifican). Se generan en la misma llamada y el mismo UPDATE que el título y el resumen, una sola vez.
+
+El objetivo SHALL salir solo de los fragmentos de las bases que recibe el modelo, numerados `[F1]`, `[F2]`…, y el modelo SHALL citar los que lo justifican. Las citas a fragmentos que no se le dieron SHALL descartarse. Si la convocatoria no tiene fragmentos, o el modelo no da ninguna cita válida, `objetivo` y `objetivo_fuentes` SHALL quedar NULL. MUST NOT deducirse del título oficial ni de los metadatos de BDNS. Los dos SHALL estar vacíos a la vez o rellenos a la vez, y solo con `titulo`.
+
+#### Scenario: Objetivo con cita
+- **WHEN** el modelo devuelve un objetivo y cita el fragmento `[F2]`
+- **THEN** se guarda el objetivo y `objetivo_fuentes` contiene el id de `documento_chunks` del segundo fragmento que vio el modelo
+
+#### Scenario: Objetivo sin cita válida
+- **WHEN** el modelo devuelve un objetivo sin citas, o solo con citas a fragmentos que no se le dieron
+- **THEN** se guardan el título y el resumen, y `objetivo` y `objetivo_fuentes` quedan NULL
+
+#### Scenario: Convocatoria sin bases
+- **WHEN** se resume una convocatoria sin fragmentos de los bloques de entrada
+- **THEN** tiene título y resumen, y `objetivo` queda NULL
+
 ### Requirement: Información de entrada
 El título y el resumen SHALL generarse a partir de:
 - los metadatos de la convocatoria: título oficial, órgano convocante, presupuesto total, fechas y textos de inicio y fin de solicitud, vigencia, finalidad y nombres de beneficiarios, sectores, regiones e instrumentos;

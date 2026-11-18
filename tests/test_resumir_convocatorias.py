@@ -72,10 +72,11 @@ class LlmTest(unittest.TestCase):
 
         def resumir(meta, fragmentos):
             vistos.append((meta["codigo_bdns"], fragmentos))
-            return "Título", "Resumen."
-        salida, fallos, caido = rc.por_llm([conv(1, [("objeto", "o")])], resumir, hilos=2)
-        self.assertEqual(vistos, [("900001", [("objeto", "o")])])
-        self.assertEqual([(f["id"], t, r) for f, t, r in salida], [(1, "Título", "Resumen.")])
+            return "Título", "Resumen.", "Objetivo.", [10]
+        salida, fallos, caido = rc.por_llm([conv(1, [(10, "objeto", "o")])], resumir, hilos=2)
+        self.assertEqual(vistos, [("900001", [(10, "objeto", "o")])])
+        self.assertEqual([(f["id"], *r) for f, *r in salida],
+                         [(1, "Título", "Resumen.", "Objetivo.", [10])])
         self.assertEqual((fallos, caido), ([], None))
 
     def test_fallo_de_una_convocatoria_y_ollama_caido(self):
@@ -84,7 +85,7 @@ class LlmTest(unittest.TestCase):
                 raise ValueError("resumen vacío")
             if meta["id"] == 3:
                 raise resumen.OllamaNoDisponible("connection refused")
-            return "T", "R."
+            return "T", "R.", None, None
         salida, fallos, caido = rc.por_llm([conv(1), conv(2), conv(3)], resumir)
         self.assertEqual([f["id"] for f, *_ in salida], [1])
         self.assertEqual([f["id"] for f, _ in fallos], [2])
@@ -96,14 +97,18 @@ class SalidaTest(unittest.TestCase):
         conn, ejecucion = ConnFalsa(rowcount=2), mock.Mock()
         salida = rc.Salida(conn, ejecucion)
         with mock.patch.object(rc, "execute_values") as ev:
-            salida.guardar([(conv(1), "T1", "R1."), (conv(2), "T2", "R2.")],
+            salida.guardar([(conv(1), "T1", "R1.", "O1.", [11, 12]), (conv(2), "T2", "R2.", None, None)],
                            [(conv(3), ValueError("vacío"))])
         (llamada,) = ev.call_args_list
         sql = llamada.args[1]
         self.assertIn("UPDATE convocatorias", sql)
         self.assertIn("c.titulo IS NULL", sql)                      # nunca sobrescribe
+        self.assertIn("objetivo = v.objetivo, objetivo_fuentes = v.fuentes", sql)
+        self.assertIn("%s::bigint[]", llamada.kwargs["template"])
         v = resumen.version()
-        self.assertEqual(llamada.args[2], [(1, "T1", "R1.", v), (2, "T2", "R2.", v)])
+        self.assertEqual(llamada.args[2], [(1, "T1", "R1.", v, "O1.", [11, 12]),
+                                           (2, "T2", "R2.", v, None, None)])
+        self.assertEqual(salida.con_objetivo, 1)
         self.assertEqual(conn.commits, 1)
         self.assertEqual(salida.guardadas, 2)
         args, kwargs = ejecucion.registrar.call_args
@@ -124,7 +129,8 @@ class SalidaTest(unittest.TestCase):
             ruta = os.path.join(d, "ensayo.csv")
             salida = rc.Salida(conn, None, ruta)
             with mock.patch.object(rc, "execute_values") as ev, silencio():
-                salida.guardar([(conv(1, [("objeto", "o"), ("cuantia", "c")]), "T", "R.")],
+                salida.guardar([(conv(1, [(5, "objeto", "Objeto:  o"), (6, "cuantia", "c")]),
+                                 "T", "R.", "O.", [5])],
                                [(conv(2), ValueError("x"))])
                 salida.cerrar(ruta)
             ev.assert_not_called()
@@ -134,6 +140,8 @@ class SalidaTest(unittest.TestCase):
         self.assertEqual((fila["codigo_bdns"], fila["titulo"], fila["resumen"], fila["bloques"]),
                          ("900001", "T", "R.", "cuantia,objeto"))
         self.assertEqual(fila["descripcion"], "Extracto 1")
+        self.assertEqual((fila["objetivo"], fila["objetivo_fuentes"], fila["texto_citado"]),
+                         ("O.", "5", "Objeto: o"))
         self.assertEqual(fila["resumen_version"], resumen.version())
         self.assertEqual(salida.errores, 1)
 
@@ -154,7 +162,7 @@ class RecorrerTest(unittest.TestCase):
 
     def test_ollama_cae_a_mitad_guarda_lo_hecho_y_para(self):
         sel = SelectorFalso([conv(i) for i in range(1, 7)], lote=2)
-        hecho = [(conv(1), "T", "R.")]
+        hecho = [(conv(1), "T", "R.", None, None)]
         salida = mock.Mock()
         with silencio():
             self.assertFalse(rc.recorrer(sel, lambda filas: (hecho, [], resumen.OllamaNoDisponible("x")),
@@ -211,9 +219,10 @@ class SelectorTest(unittest.TestCase):
     def test_lote_une_fragmentos_por_convocatoria(self):
         cur = mock.Mock()
         cur.description = [("id",), ("codigo_bdns",)]
-        cur.fetchall.side_effect = [[(1, "a"), (2, "b")], [(1, "objeto", "o1"), (1, "cuantia", "c1")]]
+        cur.fetchall.side_effect = [[(1, "a"), (2, "b")],
+                                    [(1, 50, "objeto", "o1"), (1, 51, "cuantia", "c1")]]
         filas = rc.Selector(cur, date(2026, 11, 11)).lote(0)
-        self.assertEqual(filas[0]["fragmentos"], [("objeto", "o1"), ("cuantia", "c1")])
+        self.assertEqual(filas[0]["fragmentos"], [(50, "objeto", "o1"), (51, "cuantia", "c1")])
         self.assertEqual(filas[1]["fragmentos"], [])
         params = cur.execute.call_args_list[1].args[1]
         self.assertEqual(params["ids"], [1, 2])

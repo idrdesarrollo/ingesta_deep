@@ -6,9 +6,10 @@ En el listado del dashboard, una convocatoria solo se identifica por `convocator
 
 ## What Changes
 
-- **Columnas nuevas en `convocatorias`**: `titulo`, `resumen` y `resumen_version` (migración `013`, también en `schema_init.sql`). El UPSERT de `datBBDD.py` no las toca, así que BDNS nunca las reescribe.
+- **Columnas nuevas en `convocatorias`**: `titulo`, `resumen` y `resumen_version` (migración `013`) y `objetivo` y `objetivo_fuentes` (migración `015`), también en `schema_init.sql`. El UPSERT de `datBBDD.py` no las toca, así que BDNS nunca las reescribe.
 - **Tarea nueva `resumirConvocatorias.py`**, con el patrón de `clasificarBloques.py`:
   - Genera `titulo` (≤ 90 caracteres) y `resumen` (2–3 frases en lenguaje llano y siempre en español) con Ollama local (`qwen3:4b-instruct-2507-q8_0` por defecto).
+  - **Objetivo** (añadido el 2026-11-17, como el «crear resumen» de la plataforma oceano): la finalidad de la convocatoria según sus bases, en la misma llamada. Sale solo de los fragmentos de las bases, que el modelo cita; `objetivo_fuentes` guarda los ids de los fragmentos citados. Sin fragmentos o sin cita válida, `objetivo` queda NULL: no se deduce de los datos de BDNS.
   - **Entrada**: los metadatos de BDNS (título oficial, órgano, presupuesto, plazos, finalidad, beneficiarios, sectores, regiones, instrumentos) y los fragmentos de `documento_chunks` de los bloques `objeto`, `beneficiarios` y `cuantia`. Si no hay fragmentos, solo los metadatos.
   - **Solo convocatorias nuevas**: las que no tienen `titulo` y entraron en la base desde una fecha de corte (`--desde`, obligatoria). En el despliegue será el día anterior al despliegue, para incluir las de ayer. Las anteriores no se tocan.
   - **Se genera una vez**: nunca sobrescribe un `titulo` ya guardado, aunque la convocatoria cambie después en BDNS.

@@ -68,6 +68,14 @@ sí se aplican; el LLM lo intenta al día siguiente).
 013) con el mismo Ollama y modelo que los bloques (`RESUMEN_MODELO`, por
 defecto el de `BLOQUES_MODELO`). Es el paso 6/7 de `ejecutar_ingesta.bat`,
 después de `clasificarBloques` (comparten GPU y usa sus bloques).
+- Objetivo (migración 015, misma llamada): `objetivo` es la finalidad según
+  las bases y `objetivo_fuentes` los ids de `documento_chunks` que cita el
+  modelo (fragmentos numerados [F1]..., `resumen.seleccion()`). Sale SOLO de
+  los fragmentos: sin fragmentos o sin cita válida, NULL. No deducirlo de los
+  metadatos de BDNS (decisión del usuario: es información para el usuario
+  final). El CSV de `--ensayo` trae `texto_citado` para revisar las citas.
+- Plazo en la entrada: una fecha con origen `calculada` no se pasa como
+  fecha, sino el texto original del plazo (el modelo la escribiría como exacta).
 - Entrada: metadatos de BDNS (título oficial, órgano, presupuesto, plazo,
   finalidad, nombres de beneficiarios/sectores/regiones/instrumentos) y el
   comienzo de los fragmentos de los bloques `objeto`, `beneficiarios` y
@@ -234,7 +242,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011, 012, 013 y 014, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012, 013, 014 y 015, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con
@@ -261,7 +269,7 @@ y la fragilidad de matching que esto resolvió.
 - No copiar el prompt, el esquema JSON ni el catálogo de bloques fuera de
   `keywords/bloques.py`: la ingesta, la tarea diaria y el relleno deben
   clasificar igual y compartir `bloque_version`.
-- No añadir `titulo`, `resumen` ni `resumen_version` al INSERT/UPSERT de
+- No añadir `titulo`, `resumen`, `resumen_version`, `objetivo` ni `objetivo_fuentes` al INSERT/UPSERT de
   `datBBDD.py`: la ingesta reescribiría a diario lo que el LLM generó una
   sola vez. Y el prompt del resumen vive solo en `keywords/resumen.py`.
 - Los fragmentos anteriores al arreglo de `trocear()` tienen desfase: su

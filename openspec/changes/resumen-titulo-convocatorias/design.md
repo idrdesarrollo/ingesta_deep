@@ -95,6 +95,13 @@ Importa `OLLAMA_URL`, `OllamaNoDisponible` y `comprobar_ollama` de `keywords/blo
 - `resolver_resumenes()` pasa a `resuelto` los pendientes cuya convocatoria ya tiene `titulo`. No hace falta "descartar": `convocatoria_id` tiene `ON DELETE SET NULL`. Los huérfanos se dejan como están.
 - No se añade a `ETAPAS_REPROCESABLES`: volver a pedir la convocatoria a BDNS no arregla un resumen.
 
+### 10. Objetivo con citas, en la misma llamada (migración 015)
+Añadido el 2026-11-17 a petición del usuario, tomando como modelo el «crear resumen convocatoria» de la plataforma oceano (`resumen_convocatoria_v1`: `objetivos` con `objetivos_citas` a fragmentos numerados; un elemento sin cita se descarta).
+- **Fuente**: solo los fragmentos de las bases, que el modelo ve numerados `[F1]`… (`resumen.seleccion()`: orden de `BLOQUES_ENTRADA`, tope por bloque). Sin fragmentos o sin cita válida → NULL. El usuario descartó caer a los datos de BDNS: sin bases el modelo solo parafrasearía el título.
+- **Esquema**: `objetivo TEXT` y `objetivo_fuentes BIGINT[]` (ids de `documento_chunks`), con `chk_conv_objetivo`. Sin FK, por ser un array: si los fragmentos se vuelven a trocear, los ids dejan de existir, y se acepta porque solo documentan de dónde salió.
+- **Misma llamada**: un campo más en el JSON (`objetivo`, `objetivo_citas`) y `num_predict` de 300 a 500. Una llamada aparte duplicaría el tiempo de GPU del paso. El riesgo es que un modelo de 4B cite mal; se mide en el ensayo (el CSV trae `texto_citado`).
+- `VERSION_PROMPT` pasa a `"3"`; con esa versión no se ha generado nada todavía.
+
 ### 9. Paso en `ejecutar_ingesta.bat`
 Paso 6/7 `resumirConvocatorias`, entre `clasificarBloques` (comparten GPU y necesita los bloques ya puestos) y `estandarizarConvocatorias`. Variables:
 - `RESUMEN_DESDE` (fecha fija del despliegue menos un día);
@@ -109,12 +116,14 @@ El paso de estandarización pasa a ser el 7/7.
 - [Una convocatoria `Pendiente` que se abre días después] → Se resume sin esperar a sus documentos, porque no está `Abierta`. Se acepta para no complicar la regla.
 - [`updated_at` cambia al guardar el resumen] → Hoy nada del robot depende de `updated_at`. Se documenta en la migración.
 - [Comparte GPU con docker y `clasificarBloques`] → Va después de ambos, en serie, y `LIMITE_RESUMEN` acota el tiempo.
+- [El modelo cita fragmentos que no dicen la finalidad, o no cita] → Las citas se validan contra los fragmentos dados y, sin cita, no se guarda el objetivo. La calidad de las citas se revisa en el ensayo (columna `texto_citado`).
 - [Al importar `bloques.py` se acopla a su API] → Solo usa tres nombres estables. Si se extrae un cliente común de Ollama, cambia el import.
 
 ## Migration Plan
 
 1. `pg_dump -U postgres oceano_azul > backup.sql`.
 2. `psql -U postgres -d oceano_azul -f migrations/013_convocatorias_resumen.sql`. Añade las columnas (instantáneo: admiten NULL y no tienen default), el CHECK de coherencia (todas las filas lo cumplen) y la etapa `resumen`, con un `DO $$` de verificación.
+2b. `psql -U postgres -d oceano_azul -f migrations/015_convocatorias_objetivo.sql` (objetivo y objetivo_fuentes, con `chk_conv_objetivo`).
 3. Ensayo: `python resumirConvocatorias.py --desde <corte> --limite 100 --ensayo resumen.csv`, y leerlo.
 4. Poner `RESUMEN_DESDE=<día del despliegue − 1>` en `ejecutar_ingesta.bat`.
 5. **Vuelta atrás**: quitar el paso del `.bat` y ejecutar:

@@ -1,16 +1,22 @@
-"""Título corto y resumen de una convocatoria con un LLM local (Ollama).
+"""Título corto, resumen y objetivo de una convocatoria con un LLM local (Ollama).
 
 Lo usa resumirConvocatorias.py (migración 013: convocatorias.titulo, resumen y
-resumen_version). El prompt, el esquema y la versión viven solo aquí.
+resumen_version; migración 015: objetivo y objetivo_fuentes). El prompt, el
+esquema y la versión viven solo aquí.
 
 Entrada: los metadatos de BDNS de la convocatoria (`meta`, un dict con las
-claves de CAMPOS y de LISTAS) y el texto de sus fragmentos de los bloques
-BLOQUES_ENTRADA (`fragmentos`, pares (bloque, texto) en orden de documento).
-Sin fragmentos se resume solo con los metadatos.
+claves de CAMPOS y de LISTAS) y sus fragmentos de los bloques BLOQUES_ENTRADA
+(`fragmentos`, ternas (id de documento_chunks, bloque, texto) en orden de
+documento). Los fragmentos que ve el modelo van numerados [F1], [F2]...
+(seleccion()). Sin fragmentos se resume solo con los metadatos.
 
-Salida: (titulo, resumen) ya normalizados (normalizar()). El título y el
-resumen se generan una sola vez: si cambia el prompt, sube VERSION_PROMPT para
-que resumen_version distinga lo nuevo; lo ya guardado no se regenera.
+Salida: (titulo, resumen, objetivo, objetivo_fuentes) ya normalizados
+(normalizar()). El objetivo sale SOLO de las bases: el modelo cita los
+fragmentos que lo justifican y objetivo_fuentes son sus ids. Sin fragmentos,
+o sin ninguna cita a un fragmento dado, objetivo y objetivo_fuentes son None:
+no se deduce de los datos de BDNS. Todo se genera una sola vez: si cambia el
+prompt, sube VERSION_PROMPT para que resumen_version distinga lo nuevo; lo ya
+guardado no se regenera.
 
 La conexión con Ollama (OLLAMA_URL, OllamaNoDisponible, comprobar_ollama) es la
 de keywords/bloques.py, para no tener dos comprobaciones del servidor.
@@ -30,6 +36,7 @@ VERSION_PROMPT = "3"                 # súbela si cambian INSTRUCCIONES, entrada
 MODELO_LLM = os.environ.get("RESUMEN_MODELO", _MODELO_BLOQUES)
 MAX_TITULO = 90                      # caracteres del título guardado
 MAX_TEXTO_BLOQUE = 1500              # caracteres de cada bloque que ve el modelo
+MAX_OBJETIVO = 500                   # caracteres del objetivo guardado (el prompt pide 400)
 BLOQUES_ENTRADA = ("objeto", "beneficiarios", "cuantia")
 ESPERA_DIAS = 2                      # días que una convocatoria abierta espera a sus documentos
 # Palabras que no pueden cerrar un título recortado («…de turismo de naturaleza en»).
@@ -37,13 +44,16 @@ _SIN_CIERRE = {"a", "al", "con", "de", "del", "e", "el", "en", "entre", "la", "l
                "o", "para", "por", "sin", "sobre", "u", "y"}
 
 ESQUEMA_LLM = {"type": "object",
-               "properties": {"titulo": {"type": "string"}, "resumen": {"type": "string"}},
-               "required": ["titulo", "resumen"], "additionalProperties": False}
+               "properties": {"titulo": {"type": "string"}, "resumen": {"type": "string"},
+                              "objetivo": {"type": "string"},
+                              "objetivo_citas": {"type": "array", "items": {"type": "integer"}}},
+               "required": ["titulo", "resumen", "objetivo", "objetivo_citas"],
+               "additionalProperties": False}
 
 # Siempre igual y al principio: el servidor reutiliza esa parte entre peticiones.
-INSTRUCCIONES = """Redactas el título y el resumen con los que una convocatoria de subvenciones públicas españolas aparece en un listado. Los lee un consultor que decide en pocos segundos si le interesa.
+INSTRUCCIONES = """Redactas el título, el resumen y el objetivo con los que una convocatoria de subvenciones públicas españolas aparece en un listado. Los lee un consultor que decide en pocos segundos si le interesa.
 
-Recibes los datos de BDNS de la convocatoria y, si los hay, fragmentos de sus bases sobre el objeto, los beneficiarios y la cuantía. Pueden estar en español, catalán, gallego o euskera.
+Recibes los datos de BDNS de la convocatoria y, si los hay, fragmentos numerados de sus bases ([F1], [F2]...) sobre el objeto, los beneficiarios y la cuantía. Pueden estar en español, catalán, gallego o euskera.
 
 Título:
 - Como mucho 80 caracteres. Di qué se subvenciona y, si cabe, para quién o dónde. Ejemplo: Ayudas a la digitalización del pequeño comercio de Aragón
@@ -54,6 +64,11 @@ Resumen:
 - Qué se subvenciona, quién puede pedirlo y, si los datos lo dicen, la cuantía y el plazo de solicitud.
 - No repitas el título como primera frase: empieza aportando algo más.
 
+Objetivo:
+- La finalidad de la convocatoria tal como la dicen las bases: qué se quiere conseguir con estas ayudas. De 1 a 2 frases y como mucho 400 caracteres. No copies el resumen.
+- En objetivo_citas pon los números de los fragmentos que dicen esa finalidad: [F2] se cita como 2.
+- Sale solo del texto de las bases. Si no hay texto de las bases o no dice la finalidad, devuelve objetivo "" y objetivo_citas []. Nunca lo deduzcas del título oficial ni de los datos de BDNS.
+
 Reglas:
 - Escribe siempre en español, aunque la convocatoria esté en otra lengua.
 - Usa solo lo que aparece en los datos recibidos. Si no consta la cuantía, el plazo o los beneficiarios, no los menciones ni los supongas.
@@ -61,7 +76,7 @@ Reglas:
 - El tipo de beneficiario de BDNS es una categoría genérica. Si el texto de las bases dice quién puede pedir la ayuda, usa eso; si no, menciona la categoría de BDNS sin adornarla.
 - Para el lugar, usa el municipio, la provincia o la comunidad tal como aparecen en el órgano convocante o en las regiones.
 - Sin comillas, sin markdown y sin empezar por "Esta convocatoria tiene por objeto".
-Responde solo con JSON: {"titulo": "...", "resumen": "..."}"""
+Responde solo con JSON: {"titulo": "...", "resumen": "...", "objetivo": "...", "objetivo_citas": [1]}"""
 
 # Metadatos de una línea, en este orden: (clave de meta, etiqueta).
 CAMPOS = (("descripcion", "Título oficial"),
@@ -145,8 +160,24 @@ def _plazo(meta) -> str:
     return " ".join(partes)
 
 
+def seleccion(fragmentos=()) -> list:
+    """Los fragmentos que ve el modelo, en orden de BLOQUES_ENTRADA y de
+    documento, cada bloque hasta MAX_TEXTO_BLOQUE caracteres: [(id, bloque,
+    texto recortado)]. El i-ésimo es el [F{i}] del prompt."""
+    vistos = []
+    for bloque in BLOQUES_ENTRADA:
+        resto = MAX_TEXTO_BLOQUE
+        for id_, b, texto in fragmentos:
+            texto = _limpio(texto)
+            if b != bloque or not texto or resto <= 0:
+                continue
+            vistos.append((id_, bloque, texto[:resto]))
+            resto -= len(texto)
+    return vistos
+
+
 def entrada(meta: dict, fragmentos=()) -> str:
-    """Mensaje de usuario: metadatos no vacíos y el comienzo de cada bloque."""
+    """Mensaje de usuario: metadatos no vacíos y los fragmentos numerados."""
     lineas = ["DATOS DE BDNS"]
     for clave, etiqueta in CAMPOS:
         valor = _organo(meta.get(clave)) if clave == "organo" else _valor(meta.get(clave))
@@ -160,22 +191,39 @@ def entrada(meta: dict, fragmentos=()) -> str:
         if nombres:
             lineas.append(f"- {etiqueta}: {'; '.join(nombres)}")
 
-    textos = {}
-    for bloque, texto in fragmentos:
-        if bloque in BLOQUES_ENTRADA:
-            textos.setdefault(bloque, []).append(_limpio(texto))
-    if not textos:
-        lineas.append("\nNo hay texto de las bases: usa solo los datos de BDNS.")
-    for bloque in BLOQUES_ENTRADA:
-        if bloque in textos:
-            lineas.append(f"\nTEXTO DE LAS BASES ({bloque})\n"
-                          f"{' '.join(textos[bloque])[:MAX_TEXTO_BLOQUE]}")
+    vistos = seleccion(fragmentos)
+    if not vistos:
+        lineas.append("\nNo hay texto de las bases: usa solo los datos de BDNS para el título "
+                      "y el resumen, y deja el objetivo vacío.")
+    actual = None
+    for n, (_, bloque, texto) in enumerate(vistos, 1):
+        if bloque != actual:
+            lineas.append(f"\nTEXTO DE LAS BASES ({bloque})")
+            actual = bloque
+        lineas.append(f"[F{n}] {texto}")
     return "\n".join(lineas)
 
 
-def normalizar(salida: dict) -> tuple:
-    """(titulo, resumen) limpios; el título, a MAX_TITULO sin partir palabras.
-    ValueError si alguno queda vacío."""
+def _objetivo(salida: dict, ids) -> tuple:
+    """(objetivo, ids de los fragmentos citados), o (None, None) si falta el
+    texto o no cita ningún fragmento dado (1..len(ids)): sin cita no se guarda."""
+    texto = _limpio(salida.get("objetivo")).strip("\"'«»“” ")
+    citas = [c for c in salida.get("objetivo_citas") or ()
+             if isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= len(ids)]
+    fuentes = list(dict.fromkeys(ids[c - 1] for c in citas))
+    if not texto or not fuentes:
+        return None, None
+    if len(texto) > MAX_OBJETIVO:
+        corte = texto[:MAX_OBJETIVO]
+        fin = corte.rfind(". ")
+        texto = corte[:fin + 1] if fin > 0 else corte.rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    return texto, fuentes
+
+
+def normalizar(salida: dict, ids=()) -> tuple:
+    """(titulo, resumen, objetivo, objetivo_fuentes) limpios; el título, a
+    MAX_TITULO sin partir palabras. `ids`: los de seleccion(), en orden (la
+    cita n es ids[n-1]). ValueError si el título o el resumen quedan vacíos."""
     titulo = _limpio(salida.get("titulo")).strip("\"'«»“” ").rstrip(".")
     resumen = _limpio(salida.get("resumen"))
     if len(titulo) > MAX_TITULO:
@@ -186,7 +234,7 @@ def normalizar(salida: dict) -> tuple:
         titulo = " ".join(palabras).rstrip(" ,;:-–—(")
     if not titulo or not resumen:
         raise ValueError(f"el modelo devolvió un título o un resumen vacío: {salida!r}")
-    return titulo, resumen
+    return (titulo, resumen, *_objetivo(salida, list(ids)))
 
 
 def mensajes_llm(meta, fragmentos=()) -> list:
@@ -195,15 +243,17 @@ def mensajes_llm(meta, fragmentos=()) -> list:
 
 
 def resumir_llm(meta, fragmentos=(), modelo: str = None, url: str = None, timeout: int = 180) -> tuple:
-    """(titulo, resumen) de una convocatoria. OllamaNoDisponible si no hay
+    """(titulo, resumen, objetivo, objetivo_fuentes) de una convocatoria
+    (ver normalizar()). OllamaNoDisponible si no hay
     conexión con el servidor; cualquier otra excepción es un fallo de esta
     convocatoria."""
     cuerpo = {"model": modelo or MODELO_LLM, "messages": mensajes_llm(meta, fragmentos),
               "stream": False, "format": ESQUEMA_LLM, "think": False, "keep_alive": "10m",
-              "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 300}}
+              "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 500}}
     try:
         r = requests.post(f"{url or OLLAMA_URL}/api/chat", json=cuerpo, timeout=timeout)
     except requests.ConnectionError as e:
         raise OllamaNoDisponible(str(e)) from e
     r.raise_for_status()
-    return normalizar(json.loads(r.json()["message"]["content"]))
+    ids = [id_ for id_, _, _ in seleccion(fragmentos)]
+    return normalizar(json.loads(r.json()["message"]["content"]), ids)
