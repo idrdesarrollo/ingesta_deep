@@ -102,10 +102,20 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     -- Cambiado desde VECTOR(1536) por migrations/003. Mantener sincronizado.
     embedding             VECTOR(1024),
 
+    -- Título corto y resumen generados con un LLM local (resumirConvocatorias.py,
+    -- keywords/resumen.py), una sola vez y solo para las convocatorias nuevas.
+    -- El UPSERT de datBBDD.py no las toca. Añadidas por migrations/013.
+    titulo                TEXT,
+    resumen               TEXT,
+    resumen_version       TEXT,                 -- prompt + modelo que las generó
+
     procesada             BOOLEAN NOT NULL DEFAULT FALSE,
     fuente                TEXT NOT NULL DEFAULT 'bdns',
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT chk_conv_resumen CHECK (
+        (titulo IS NULL) = (resumen IS NULL) AND (titulo IS NULL) = (resumen_version IS NULL))
 );
 
 -- Listado principal del dashboard (index-only scan, solo procesadas)
@@ -346,7 +356,8 @@ CREATE TABLE IF NOT EXISTS errores_procesamiento (
     etapa                  TEXT NOT NULL
                                CHECK (etapa IN ('listado', 'descarga', 'upsert', 'scoring',
                                                 'embedding', 'cierre', 'historial_v9',
-                                                'documento', 'bloque')),   -- 'bloque': migrations/012
+                                                'documento', 'bloque', 'resumen')),
+                               -- 'bloque': migrations/012 · 'resumen': migrations/013
     codigo_bdns            TEXT,
     convocatoria_id        BIGINT REFERENCES convocatorias(id) ON DELETE SET NULL,
     documento_id           INTEGER,

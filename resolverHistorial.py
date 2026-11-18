@@ -94,6 +94,11 @@ def _marcar_sin_organo(db):
 def _seleccionar_pendientes(db):
     # keywords.db devuelve filas DictRow: se accede por nombre de columna
     # (fila['id']) sin reconstruir el dict a mano.
+    # Orden: primero las abiertas y, dentro de cada grupo, las más recientes.
+    # Con un atasco de miles de pendientes (casi todas cerradas) y LOTE por
+    # corrida, el orden por antigüedad no llegaba nunca a las abiertas nuevas,
+    # que son las que necesitan el nivel definitivo (estandarizarConvocatorias
+    # solo toma abiertas en azul/oportunidad).
     return list(db.query(
         f'''SELECT sr.id, sr.convocatoria_id, sr.pesos_snapshot, sr.v9_intentos,
                    {', '.join('sr.' + c for c in _COLUMNAS_CRITERIOS)},
@@ -105,7 +110,8 @@ def _seleccionar_pendientes(db):
               AND sr.v9_estado IN ('pendiente', 'error')
               AND sr.v9_intentos < %s
               AND o.id_bdns_nivel3 IS NOT NULL
-            ORDER BY sr.created_at
+            ORDER BY (c.estado_vigencia = 'Abierta') DESC,
+                     c.fecha_recepcion DESC NULLS LAST, sr.created_at DESC
             LIMIT %s''',
         data=(TOPE_INTENTOS, LOTE)
     ))

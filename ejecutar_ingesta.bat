@@ -6,11 +6,12 @@ rem    2. updateConvoca.py           recalcula estado de vigencia (Abierta/Pendi
 rem    3. resolverHistorial.py       resuelve V9 (historial BDNS) pendiente
 rem    4. docker: ingesta            documentos -> documento_chunks (ingest_documentos.py)
 rem    5. clasificarBloques.py       bloque de la ficha de los fragmentos nuevos (Ollama local)
-rem    6. estandarizarConvocatorias  fichas con LLM de las pendientes
+rem    6. resumirConvocatorias.py    título corto y resumen de las convocatorias nuevas (Ollama local)
+rem    7. estandarizarConvocatorias  fichas con LLM de las pendientes
 rem
-rem  Si un paso falla, se detiene y no ejecuta los siguientes (el 6 depende del 4).
-rem  Excepción: si Ollama no está encendido, el paso 5 avisa y sigue (código 0);
-rem  los fragmentos sin bloque se clasifican al día siguiente.
+rem  Si un paso falla, se detiene y no ejecuta los siguientes (el 6 y el 7 dependen del 4).
+rem  Excepción: si Ollama no está encendido, los pasos 5 y 6 avisan y siguen
+rem  (código 0); lo pendiente se recoge al día siguiente.
 rem  Devuelve el código de salida del paso que falló (0 si todo fue bien).
 rem
 rem  Uso:  ejecutar_ingesta.bat                 (al terminar espera una tecla para
@@ -26,7 +27,7 @@ set "PYTHONUTF8=1"
 
 set "PROYECTO=%~dp0"
 set "PYTHON=%PROYECTO%.venv\Scripts\python.exe"
-rem Máximo de convocatorias enviadas al LLM en el paso 5 (cada una tiene coste).
+rem Máximo de convocatorias enviadas al LLM en el paso 7 (cada una tiene coste).
 set "LIMITE_ESTANDARIZACION=20"
 rem Paso 5: máximo de fragmentos que clasifica el LLM por ejecución (~3,8 por
 rem segundo en la RTX 4060: 10000 son unos 45 min).
@@ -34,7 +35,13 @@ set "LIMITE_BLOQUES=10000"
 rem Paso 5: solo fragmentos con id mayor que este. Los anteriores (154940 = máximo
 rem al aplicar la migración 011) los rellena aparte clasificarBloques.py, en
 rem pasadas que se aprueban una a una. Ponlo a 0 cuando acabe ese relleno.
-set "BLOQUES_DESDE_ID=154940"
+set "BLOQUES_DESDE_ID=0"
+rem Paso 6: solo convocatorias que entraron en la base (created_at) desde esta
+rem fecha. Es el día anterior al despliegue (incluye las de ayer) y NO se cambia
+rem después: las convocatorias anteriores no se resumen nunca.
+set "RESUMEN_DESDE=2026-11-11"
+rem Paso 6: máximo de convocatorias que resume el LLM por ejecución.
+set "LIMITE_RESUMEN=1000"
 
 cd /d "%PROYECTO%"
 if not exist "%PYTHON%" (
@@ -45,16 +52,16 @@ if not exist "%PYTHON%" (
 
 echo [%date% %time%] ===== INICIO PROCESO DE INGESTA =====
 
-call :inicio "1/6 convRecientes"
+call :inicio "1/7 convRecientes"
 "%PYTHON%" convRecientes.py || goto :fallo
 
-call :inicio "2/6 updateConvoca"
+call :inicio "2/7 updateConvoca"
 "%PYTHON%" updateConvoca.py || goto :fallo
 
-call :inicio "3/6 resolverHistorial"
+call :inicio "3/7 resolverHistorial"
 "%PYTHON%" resolverHistorial.py || goto :fallo
 
-call :inicio "4/6 Docker ingesta de documentos"
+call :inicio "4/7 Docker ingesta de documentos"
 docker info >nul 2>&1 || (
     echo [ERROR] Docker no responde: arranca Docker Desktop.
     goto :fallo
@@ -62,11 +69,15 @@ docker info >nul 2>&1 || (
 docker compose -f "%PROYECTO%docker-compose.yml" run --rm ingesta || goto :fallo
 
 rem Después de la ingesta: comparte la GPU con ella y ya ha terminado.
-call :inicio "5/6 clasificarBloques"
+call :inicio "5/7 clasificarBloques"
 "%PYTHON%" clasificarBloques.py --pasada diaria --desde-id %BLOQUES_DESDE_ID% --limite %LIMITE_BLOQUES% || goto :fallo
 
-call :inicio "6/6 estandarizarConvocatorias"
-"%PYTHON%" estandarizarConvocatorias.py --pendientes || goto :fallo
+rem Después de clasificarBloques: comparte la GPU y usa los bloques de los fragmentos.
+call :inicio "6/7 resumirConvocatorias"
+"%PYTHON%" resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN% || goto :fallo
+
+call :inicio "7/7 estandarizarConvocatorias"
+"%PYTHON%" estandarizarConvocatorias.py --pendientes --limite %LIMITE_ESTANDARIZACION% || goto :fallo
 
 echo.
 echo [%date% %time%] ===== PROCESO COMPLETADO =====
