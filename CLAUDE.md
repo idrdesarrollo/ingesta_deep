@@ -47,7 +47,7 @@ necesita **Ollama encendido** en `OLLAMA_URL` (por defecto
 sí se aplican; el LLM lo intenta al día siguiente).
 - Pasadas: `reglas` (solo fragmentos con su título dentro), `llm` (el resto,
   con el título vigente heredado de los fragmentos anteriores) y `diaria`
-  (las dos seguidas; es el paso 5/6 de `ejecutar_ingesta.bat`). Lotes de 500
+  (las dos seguidas; es el paso 6/8 de `ejecutar_ingesta.bat`). Lotes de 500
   por id con commit por lote: reanudable. `--ensayo CSV` no escribe en la
   base (sesión de solo lectura) y deja además 50 filas para leer a mano.
 - `bloque_version` (`titulo-1`, `llm-<prompt>-<modelo>`): un fragmento con
@@ -72,7 +72,7 @@ sí se aplican; el LLM lo intenta al día siguiente).
 2026-11-17: dejar de ejecutar modelos en local). `LLM_PROVEEDOR=simulado` no
 vale aquí (código 2): escribiría textos falsos que no se regeneran. Cada
 ejecución tiene coste (el log da tokens y $; ~0,0012 $ por convocatoria con
-`deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 6/7 de
+`deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 7/8 de
 `ejecutar_ingesta.bat`, después de `clasificarBloques` (usa sus bloques);
 activado el 2026-11-17 con el visto bueno del usuario.
 - Sin `max_tokens` en la petición: el modelo razona y el tope se gastaba en el
@@ -201,8 +201,10 @@ activado el 2026-11-17 con el visto bueno del usuario.
 - `resumirConvocatorias.py` — título y resumen de las convocatorias nuevas
   (ver "Título y resumen de convocatorias").
 - `ejecutar_ingesta.bat` — proceso completo en orden (convRecientes,
-  updateConvoca, resolverHistorial, ingesta docker, clasificarBloques,
-  resumirConvocatorias, estandarización).
+  reprocesarErrores, updateConvoca, resolverHistorial, ingesta docker,
+  clasificarBloques, resumirConvocatorias, estandarización).
+  `reprocesarErrores` va justo después de la carga para que lo reprocesado
+  pase por los pasos siguientes (`LIMITE_REPROCESO`, 200).
 - `variables/variables_.py` — catálogos.
 - `scripts/backfill_embeddings.py` — backfill masivo. Se ejecuta FUERA del
   entorno del robot (necesita torch con CUDA).
