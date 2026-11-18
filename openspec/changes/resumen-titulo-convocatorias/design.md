@@ -102,6 +102,24 @@ Añadido el 2026-11-17 a petición del usuario, tomando como modelo el «crear r
 - **Misma llamada**: un campo más en el JSON (`objetivo`, `objetivo_citas`) y `num_predict` de 300 a 500. Una llamada aparte duplicaría el tiempo de GPU del paso. El riesgo es que un modelo de 4B cite mal; se mide en el ensayo (el CSV trae `texto_citado`).
 - `VERSION_PROMPT` pasa a `"3"`; con esa versión no se ha generado nada todavía.
 
+### 11. El LLM de la estandarización en lugar de Ollama local (2026-11-17)
+Sustituye lo que §6–§8 y el Context dicen de Ollama. El usuario decidió dejar de ejecutar modelos en local para estos textos. Tras el ensayo con `qwen3:4b` (v4: 3 de 16 citas en un fragmento que no dice la finalidad, objetivos con palabras en catalán, títulos con los sectores de BDNS en vez del título oficial), el mismo ensayo con `deepseek/deepseek-v4.1-flash` dio 33/33 sin errores, ninguna cita dudosa y los títulos correctos, por ~0,04 $ y ~35 s.
+- **Un solo cliente**: `llm_estandarizador.peticion()` (json_schema estricto, `usage`, clave tapada en los errores) sale de `_openrouter()` y la usan la estandarización y el resumen. Cada llamador decide reintentos y qué es fallo. `resumen.cargar_config()` reutiliza `llm_estandarizador.cargar_config()` (mismas variables y `.env`); sin `RESUMEN_MODELO`.
+- **Errores**: red, 429 y 5xx tras 2 intentos → `ServicioNoDisponible` (aviso, código 0, nada registrado, como antes con Ollama apagado). 401/402/403 → `AccesoDenegado` (código 1: la clave o el crédito hay que arreglarlos). El resto → fallo de la convocatoria (etapa `resumen`).
+- **Sin `simulado`**: escribiría textos falsos definitivos.
+- **Sin `max_tokens`**: el modelo razona; con 1000 de tope, 12 de 33 respuestas llegaron vacías (`finish_reason='length'`). `peticion()` da `ValueError` si el contenido viene vacío.
+- **Entrada**: `MAX_TEXTO_BLOQUE` de 1500 a 4000 (el tope venía del contexto de 4096 del modelo local). `VERSION_PROMPT = "5"`.
+- **Coste**: ~0,0012 $ por convocatoria; el log de cada ejecución da tokens y coste. El ensayo también paga.
+- `clasificarBloques.py` sigue con Ollama: fuera de este cambio.
+
+### 12. Objetivo siempre, con su origen (migración 016, 2026-11-17)
+Sustituye la regla de §10 «sin bases o sin cita, NULL». En la primera prueba real 10 de 20 convocatorias resumidas quedaron sin objetivo: todas sin fragmentos (pendientes e indefinidas, cuyos documentos no procesa la ingesta, y abiertas que pasaron la espera de 2 días con la carga diaria parada). El usuario quiere que siempre lo tengan.
+- **Origen**: `objetivo_origen` `bases` (con citas en `objetivo_fuentes`) o `bdns` (del título oficial y la finalidad, sin fuentes). El usuario final distingue uno de otro, como con el origen de las fechas (migración 014). El prompt (v6) pide el de BDNS cuando no hay bases o no dicen la finalidad; `_objetivo()` decide el origen por las citas válidas.
+- **Las bases llegan después**: pasada del objetivo antes de la de nuevas (lo que se resume en esta ejecución no se repite en la misma). Rehace solo el objetivo; el título y el resumen siguen siendo definitivos. Misma llamada y mismo prompt (un poco más de salida, pero un único prompt y una única versión). El UPDATE nunca cambia un `bdns` por otro.
+- **Sin bucle**: un objetivo `bdns` con fragmentos dados se registra como error `objetivo` y la pasada respeta el tope de 3; así una convocatoria cuyas bases no dicen la finalidad se intenta como mucho 3 veces. Etapa propia porque `resolver_resumenes()` cierra los `resumen` en cuanto hay título. `resolver_objetivos()` cierra los `objetivo` cuando el objetivo es de las bases, o de BDNS sin fragmentos que citar.
+- **Espera**: se mantienen los 2 días (decisión del usuario); con la pasada del objetivo, una abierta resumida sin bases lo recupera cuando se ingieren.
+- **Coste**: una llamada más por convocatoria cuyas bases llegan tarde (~0,0012 $).
+
 ### 9. Paso en `ejecutar_ingesta.bat`
 Paso 6/7 `resumirConvocatorias`, entre `clasificarBloques` (comparten GPU y necesita los bloques ya puestos) y `estandarizarConvocatorias`. Variables:
 - `RESUMEN_DESDE` (fecha fija del despliegue menos un día);
@@ -115,9 +133,10 @@ El paso de estandarización pasa a ser el 7/7.
 - [Resumen pobre y definitivo para las convocatorias que se resumen solo con metadatos] → Se reduce con la espera de la decisión 4. Lo que quede pobre se acepta: el usuario decidió no regenerar.
 - [Una convocatoria `Pendiente` que se abre días después] → Se resume sin esperar a sus documentos, porque no está `Abierta`. Se acepta para no complicar la regla.
 - [`updated_at` cambia al guardar el resumen] → Hoy nada del robot depende de `updated_at`. Se documenta en la migración.
-- [Comparte GPU con docker y `clasificarBloques`] → Va después de ambos, en serie, y `LIMITE_RESUMEN` acota el tiempo.
+- [Coste por convocatoria en OpenRouter] → ~0,0012 $ con el modelo flash; `LIMITE_RESUMEN` acota cada ejecución y el log da el coste.
+- [Datos de la convocatoria a un servicio externo] → Son datos públicos de BDNS y sus bases, los mismos que ya envía la estandarización.
 - [El modelo cita fragmentos que no dicen la finalidad, o no cita] → Las citas se validan contra los fragmentos dados y, sin cita, no se guarda el objetivo. La calidad de las citas se revisa en el ensayo (columna `texto_citado`).
-- [Al importar `bloques.py` se acopla a su API] → Solo usa tres nombres estables. Si se extrae un cliente común de Ollama, cambia el import.
+- [Depende de `llm_estandarizador`] → Solo de `Config`, `cargar_config()`, `peticion()`, `ErrorHTTP` y `ConfigInvalida`.
 
 ## Migration Plan
 

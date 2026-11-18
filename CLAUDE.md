@@ -62,18 +62,34 @@ sí se aplican; el LLM lo intenta al día siguiente).
   `BLOQUES_DESDE_ID=0`.
 - Va DESPUÉS del paso de docker: comparten la GPU.
 
-## Título y resumen de convocatorias (Ollama local)
+## Título, resumen y objetivo de convocatorias (LLM de la estandarización)
 `resumirConvocatorias.py` rellena `convocatorias.titulo` (≤ 90 caracteres),
 `resumen` (2-3 frases, siempre en español) y `resumen_version` (migración
-013) con el mismo Ollama y modelo que los bloques (`RESUMEN_MODELO`, por
-defecto el de `BLOQUES_MODELO`). Es el paso 6/7 de `ejecutar_ingesta.bat`,
-después de `clasificarBloques` (comparten GPU y usa sus bloques).
-- Objetivo (migración 015, misma llamada): `objetivo` es la finalidad según
-  las bases y `objetivo_fuentes` los ids de `documento_chunks` que cita el
-  modelo (fragmentos numerados [F1]..., `resumen.seleccion()`). Sale SOLO de
-  los fragmentos: sin fragmentos o sin cita válida, NULL. No deducirlo de los
-  metadatos de BDNS (decisión del usuario: es información para el usuario
-  final). El CSV de `--ensayo` trae `texto_citado` para revisar las citas.
+013) con el MISMO LLM que la estandarización: OpenRouter, `LLM_MODELO`,
+`OPENROUTER_API_KEY` y `.env` (`resumen.cargar_config()` reutiliza
+`llm_estandarizador.cargar_config()`; la petición es
+`llm_estandarizador.peticion()`). Ya no usa Ollama local (decisión del usuario,
+2026-11-17: dejar de ejecutar modelos en local). `LLM_PROVEEDOR=simulado` no
+vale aquí (código 2): escribiría textos falsos que no se regeneran. Cada
+ejecución tiene coste (el log da tokens y $; ~0,0012 $ por convocatoria con
+`deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 6/7 de
+`ejecutar_ingesta.bat`, después de `clasificarBloques` (usa sus bloques);
+hoy está DESACTIVADO (comentado) hasta el visto bueno del prompt.
+- Sin `max_tokens` en la petición: el modelo razona y el tope se gastaba en el
+  razonamiento (respuesta sin contenido, `finish_reason='length'`).
+- Objetivo (migraciones 015 y 016, misma llamada): siempre se pone.
+  `objetivo_origen='bases'` si el modelo cita algún fragmento (numerados
+  [F1]..., `resumen.seleccion()`; `objetivo_fuentes` = sus ids de
+  `documento_chunks`); si no hay bases o no lo dicen, `'bdns'` (del título
+  oficial y la finalidad, sin fuentes). Decisión del usuario 2026-11-17: antes
+  quedaba NULL sin bases. Un `'bdns'` con fragmentos dados es incompleto
+  (`resumen.objetivo_incompleto()`) y se registra error etapa `'objetivo'`.
+  Pasada del objetivo (va ANTES que la de nuevas): rehace SOLO el objetivo de
+  las ya resumidas sin objetivo, o con `'bdns'` que ahora tienen fragmentos;
+  nunca cambia un `'bdns'` por otro, ni el título ni el resumen. Tope de 3
+  errores `'objetivo'` pendientes; `Ejecucion.resolver_objetivos()` los
+  cierra. `--limite` cuenta las dos pasadas. El CSV de `--ensayo` trae
+  `modo`, `objetivo_origen` y `texto_citado` para revisar las citas.
 - Plazo en la entrada: una fecha con origen `calculada` no se pasa como
   fecha, sino el texto original del plazo (el modelo la escribiría como exacta).
 - Entrada: metadatos de BDNS (título oficial, órgano, presupuesto, plazo,
@@ -91,7 +107,9 @@ después de `clasificarBloques` (comparten GPU y usa sus bloques).
   sus documentos tienen fragmentos (o un error `documento`) y ningún
   fragmento suyo está sin bloque, o pasados `resumen.ESPERA_DIAS` (2) desde
   que entró. Las demás no esperan (la ingesta no procesa sus documentos).
-- Ollama apagado → `[AVISO]` y código 0. Fallos por convocatoria →
+- OpenRouter sin responder (red, 429, 5xx tras reintentar) → `[AVISO]` y
+  código 0, sin registrar nada. Clave rechazada o sin crédito (401/402/403) →
+  `[ERROR]` y código 1 (para el `.bat`). Fallos por convocatoria →
   `errores_procesamiento` con etapa `'resumen'`; tras 3 pendientes se deja de
   intentar. `Ejecucion.resolver_resumenes()` los cierra. No es etapa
   reprocesable (`reprocesarErrores.py` no la toca).
@@ -169,8 +187,11 @@ después de `clasificarBloques` (comparten GPU y usa sus bloques).
 - `clasificarBloques.py` — clasificación de fragmentos por bloque (ver
   "Clasificación de fragmentos por bloque").
 - `keywords/resumen.py` — prompt, esquema, versión, armado de la entrada y
-  llamada a Ollama del título y resumen. Reutiliza `OLLAMA_URL`,
-  `OllamaNoDisponible` y `comprobar_ollama` de `keywords/bloques.py`.
+  llamada al LLM del título, resumen y objetivo (OpenRouter vía
+  `keywords/llm_estandarizador.py`; no usa Ollama).
+- `keywords/llm_estandarizador.py` — cliente OpenRouter del robot
+  (`cargar_config()`, `peticion()`), compartido por la estandarización y el
+  resumen.
 - `resumirConvocatorias.py` — título y resumen de las convocatorias nuevas
   (ver "Título y resumen de convocatorias").
 - `ejecutar_ingesta.bat` — proceso completo en orden (convRecientes,
@@ -242,7 +263,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011, 012, 013, 014 y 015, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012, 013, 014, 015 y 016, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con
@@ -269,7 +290,7 @@ y la fragilidad de matching que esto resolvió.
 - No copiar el prompt, el esquema JSON ni el catálogo de bloques fuera de
   `keywords/bloques.py`: la ingesta, la tarea diaria y el relleno deben
   clasificar igual y compartir `bloque_version`.
-- No añadir `titulo`, `resumen`, `resumen_version`, `objetivo` ni `objetivo_fuentes` al INSERT/UPSERT de
+- No añadir `titulo`, `resumen`, `resumen_version`, `objetivo`, `objetivo_fuentes` ni `objetivo_origen` al INSERT/UPSERT de
   `datBBDD.py`: la ingesta reescribiría a diario lo que el LLM generó una
   sola vez. Y el prompt del resumen vive solo en `keywords/resumen.py`.
 - Los fragmentos anteriores al arreglo de `trocear()` tienen desfase: su

@@ -108,9 +108,11 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     titulo                TEXT,
     resumen               TEXT,
     resumen_version       TEXT,                 -- prompt + modelo que las generó
-    -- Objetivo según las bases (015): mismo UPDATE que el resumen; sin bases o sin cita, NULL.
+    -- Objetivo (015, 016): de las bases con citas o, sin bases, de los datos de BDNS
+    -- (origen 'bdns', se rehace con las bases cuando aparecen).
     objetivo              TEXT,
     objetivo_fuentes      BIGINT[],             -- ids de documento_chunks citados (sin FK)
+    objetivo_origen       TEXT,                 -- 'bases' (citado) | 'bdns' (datos de BDNS) · 016
 
     procesada             BOOLEAN NOT NULL DEFAULT FALSE,
     fuente                TEXT NOT NULL DEFAULT 'bdns',
@@ -120,8 +122,12 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     CONSTRAINT chk_conv_resumen CHECK (
         (titulo IS NULL) = (resumen IS NULL) AND (titulo IS NULL) = (resumen_version IS NULL)),
     CONSTRAINT chk_conv_objetivo CHECK (
-        (objetivo IS NULL) = (objetivo_fuentes IS NULL)
-        AND (objetivo IS NULL OR (titulo IS NOT NULL AND cardinality(objetivo_fuentes) >= 1)))
+        (objetivo IS NULL) = (objetivo_origen IS NULL)
+        AND (objetivo IS NULL OR titulo IS NOT NULL)
+        AND (objetivo_origen IS NULL OR objetivo_origen IN ('bases', 'bdns'))
+        AND (objetivo_origen IS DISTINCT FROM 'bases'
+             OR (objetivo_fuentes IS NOT NULL AND cardinality(objetivo_fuentes) >= 1))
+        AND (objetivo_origen = 'bases' OR objetivo_fuentes IS NULL))
 );
 
 -- Listado principal del dashboard (index-only scan, solo procesadas)
@@ -362,8 +368,9 @@ CREATE TABLE IF NOT EXISTS errores_procesamiento (
     etapa                  TEXT NOT NULL
                                CHECK (etapa IN ('listado', 'descarga', 'upsert', 'scoring',
                                                 'embedding', 'cierre', 'historial_v9',
-                                                'documento', 'bloque', 'resumen')),
-                               -- 'bloque': migrations/012 · 'resumen': migrations/013
+                                                'documento', 'bloque', 'resumen',
+                                                'objetivo')),
+                               -- 'bloque': 012 · 'resumen': 013 · 'objetivo': 016
     codigo_bdns            TEXT,
     convocatoria_id        BIGINT REFERENCES convocatorias(id) ON DELETE SET NULL,
     documento_id           INTEGER,

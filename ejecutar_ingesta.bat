@@ -6,12 +6,12 @@ rem    2. updateConvoca.py           recalcula estado de vigencia (Abierta/Pendi
 rem    3. resolverHistorial.py       resuelve V9 (historial BDNS) pendiente
 rem    4. docker: ingesta            documentos -> documento_chunks (ingest_documentos.py)
 rem    5. clasificarBloques.py       bloque de la ficha de los fragmentos nuevos (Ollama local)
-rem    6. resumirConvocatorias.py    título corto y resumen de las convocatorias nuevas (Ollama local)
+rem    6. resumirConvocatorias.py    título, resumen y objetivo de las nuevas (LLM de la estandarización)
 rem    7. estandarizarConvocatorias  fichas con LLM de las pendientes
 rem
 rem  Si un paso falla, se detiene y no ejecuta los siguientes (el 6 y el 7 dependen del 4).
-rem  Excepción: si Ollama no está encendido, los pasos 5 y 6 avisan y siguen
-rem  (código 0); lo pendiente se recoge al día siguiente.
+rem  Excepciones (avisan, código 0; lo pendiente se recoge al día siguiente):
+rem  paso 5 con Ollama apagado y paso 6 con OpenRouter sin responder.
 rem  Devuelve el código de salida del paso que falló (0 si todo fue bien).
 rem
 rem  Uso:  ejecutar_ingesta.bat                 (al terminar espera una tecla para
@@ -72,7 +72,7 @@ rem Después de la ingesta: comparte la GPU con ella y ya ha terminado.
 call :inicio "5/7 clasificarBloques"
 "%PYTHON%" clasificarBloques.py --pasada diaria --desde-id %BLOQUES_DESDE_ID% --limite %LIMITE_BLOQUES% || goto :fallo
 
-rem Después de clasificarBloques: comparte la GPU y usa los bloques de los fragmentos.
+rem Después de clasificarBloques: usa los bloques de los fragmentos.
 rem DESACTIVADO hasta cerrar resumen-titulo-convocatorias (objetivo + visto bueno
 rem del prompt, tarea 4.1): el resumen se escribe una sola vez y no se regenera.
 rem call :inicio "6/7 resumirConvocatorias"

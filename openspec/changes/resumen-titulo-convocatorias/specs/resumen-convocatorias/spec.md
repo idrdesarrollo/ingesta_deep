@@ -26,22 +26,28 @@ El título y el resumen SHALL estar en español aunque la convocatoria esté en 
 - **WHEN** el modelo devuelve un título de 120 caracteres
 - **THEN** se guarda recortado a 90 caracteres como mucho, sin cortar una palabra
 
-### Requirement: Objetivo de la convocatoria con sus fuentes
-Cada convocatoria SHALL poder guardar un `objetivo` (la finalidad de la convocatoria según sus bases, hasta 500 caracteres, en español) y `objetivo_fuentes` (los ids de `documento_chunks` que lo justifican). Se generan en la misma llamada y el mismo UPDATE que el título y el resumen, una sola vez.
+### Requirement: Objetivo de la convocatoria con su origen
+Toda convocatoria resumida SHALL tener un `objetivo` (su finalidad, hasta 500 caracteres, en español) con `objetivo_origen`. Se genera en la misma llamada y el mismo UPDATE que el título y el resumen.
 
-El objetivo SHALL salir solo de los fragmentos de las bases que recibe el modelo, numerados `[F1]`, `[F2]`…, y el modelo SHALL citar los que lo justifican. Las citas a fragmentos que no se le dieron SHALL descartarse. Si la convocatoria no tiene fragmentos, o el modelo no da ninguna cita válida, `objetivo` y `objetivo_fuentes` SHALL quedar NULL. MUST NOT deducirse del título oficial ni de los metadatos de BDNS. Los dos SHALL estar vacíos a la vez o rellenos a la vez, y solo con `titulo`.
+Si el modelo cita alguno de los fragmentos de las bases que recibe (numerados `[F1]`, `[F2]`…), el origen SHALL ser `bases` y `objetivo_fuentes` los ids de `documento_chunks` citados; las citas a fragmentos que no se le dieron SHALL descartarse. Si no hay fragmentos, o las bases no dicen la finalidad, el objetivo SHALL salir del título oficial y la finalidad de BDNS, con origen `bdns` y `objetivo_fuentes` NULL. `objetivo` y `objetivo_origen` SHALL estar vacíos o rellenos a la vez, y solo con `titulo`.
+
+Un objetivo que falta, o de origen `bdns` habiendo recibido fragmentos, SHALL registrarse como error `objetivo`. En cada ejecución, antes de las convocatorias nuevas, la tarea SHALL rehacer solo el objetivo de las ya resumidas sin objetivo, o con origen `bdns` que ahora tienen fragmentos, con la misma espera a los documentos. MUST NOT cambiar el título ni el resumen, ni sustituir un objetivo `bdns` por otro `bdns`. Una convocatoria con 3 o más errores `objetivo` pendientes MUST NOT volver a enviarse para su objetivo.
 
 #### Scenario: Objetivo con cita
 - **WHEN** el modelo devuelve un objetivo y cita el fragmento `[F2]`
-- **THEN** se guarda el objetivo y `objetivo_fuentes` contiene el id de `documento_chunks` del segundo fragmento que vio el modelo
-
-#### Scenario: Objetivo sin cita válida
-- **WHEN** el modelo devuelve un objetivo sin citas, o solo con citas a fragmentos que no se le dieron
-- **THEN** se guardan el título y el resumen, y `objetivo` y `objetivo_fuentes` quedan NULL
+- **THEN** se guarda el objetivo con origen `bases` y `objetivo_fuentes` contiene el id de `documento_chunks` del segundo fragmento que vio el modelo
 
 #### Scenario: Convocatoria sin bases
 - **WHEN** se resume una convocatoria sin fragmentos de los bloques de entrada
-- **THEN** tiene título y resumen, y `objetivo` queda NULL
+- **THEN** tiene título, resumen y objetivo con origen `bdns`, sin fuentes
+
+#### Scenario: Bases sin cita válida
+- **WHEN** el modelo recibe fragmentos y devuelve un objetivo sin citas válidas
+- **THEN** se guarda con origen `bdns` y se registra un error `objetivo`
+
+#### Scenario: Las bases llegan después
+- **WHEN** una convocatoria con objetivo `bdns` recibe fragmentos de sus bases y sus documentos están listos
+- **THEN** la siguiente ejecución rehace su objetivo con origen `bases`, y el título y el resumen no cambian
 
 ### Requirement: Información de entrada
 El título y el resumen SHALL generarse a partir de:
@@ -73,7 +79,7 @@ Una vez guardados, `titulo`, `resumen` y `resumen_version` MUST NOT sobrescribir
 
 #### Scenario: Ejecutar sin fecha de corte
 - **WHEN** se ejecuta sin `--desde`
-- **THEN** termina con un error de argumentos, sin conectarse a Ollama ni escribir en la base
+- **THEN** termina con un error de argumentos, sin llamar al modelo ni escribir en la base
 
 #### Scenario: La convocatoria cambia en BDNS
 - **WHEN** una convocatoria ya resumida se vuelve a cargar desde BDNS con otro presupuesto
@@ -102,14 +108,24 @@ Si no se cumple, SHALL esperar a una ejecución posterior, como mucho 2 días de
 - **WHEN** una convocatoria `Abierta` entró hace 3 días y sus documentos siguen sin fragmentos
 - **THEN** se resume con sus metadatos
 
-### Requirement: Fallos y Ollama no disponible
-Si Ollama no responde o no tiene el modelo configurado, la tarea SHALL avisar por su salida, no registrar errores, no escribir nada y terminar con código 0. Las convocatorias pendientes se recogen en la siguiente ejecución. Si Ollama deja de responder a mitad, SHALL guardarse lo ya resumido y parar con código 0.
+### Requirement: Fallos y servicio no disponible
+El modelo SHALL ser el de la estandarización (OpenRouter, `LLM_MODELO` y `OPENROUTER_API_KEY`). Con la configuración no válida o `LLM_PROVEEDOR=simulado`, la tarea SHALL terminar con código 2 sin conectarse a la base.
+
+Si OpenRouter no responde (error de red, 429 o 5xx tras reintentar), la tarea SHALL avisar por su salida, no registrar errores y terminar con código 0; si deja de responder a mitad, SHALL guardarse lo ya resumido. Las convocatorias pendientes se recogen en la siguiente ejecución. Si OpenRouter rechaza la clave o no hay crédito (401, 402 o 403), la tarea SHALL guardar lo ya resumido, parar y terminar con código 1.
 
 Si falla una convocatoria (respuesta no válida, título o resumen vacíos, error HTTP), SHALL registrarse un error con `etapa = 'resumen'` y la tarea SHALL seguir con la siguiente. Una convocatoria con 3 o más errores `resumen` pendientes MUST NOT volver a enviarse al modelo.
 
-#### Scenario: Ollama apagado
-- **WHEN** se ejecuta la tarea con Ollama apagado
-- **THEN** imprime un aviso, termina con código 0 y ninguna convocatoria cambia
+#### Scenario: OpenRouter no responde
+- **WHEN** se ejecuta la tarea y OpenRouter devuelve 503 en todas las peticiones
+- **THEN** imprime un aviso, termina con código 0, ninguna convocatoria cambia y no se registran errores
+
+#### Scenario: Clave rechazada
+- **WHEN** OpenRouter devuelve 401
+- **THEN** la tarea para y termina con código 1, sin registrar errores `resumen`
+
+#### Scenario: Proveedor simulado
+- **WHEN** se ejecuta con `LLM_PROVEEDOR=simulado`
+- **THEN** termina con código 2 sin conectarse a la base
 
 #### Scenario: Respuesta vacía
 - **WHEN** el modelo devuelve un resumen vacío para una convocatoria

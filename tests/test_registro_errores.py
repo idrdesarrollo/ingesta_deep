@@ -191,6 +191,16 @@ class CerrarTest(unittest.TestCase):
         self.assertIn('c.titulo IS NOT NULL', sql)
         self.assertEqual(data, ('resuelto', ej.id))
 
+    def test_resolver_objetivos(self):
+        db = DbFalsa(devolver=[(1,)])
+        ej = Ejecucion(db, 'resumirConvocatorias')
+        self.assertEqual(ej.resolver_objetivos(('objeto', 'cuantia')), 1)
+        (sql, data), = db.sentencias
+        self.assertIn("e.etapa = 'objetivo'", sql)
+        self.assertIn("c.objetivo_origen = 'bases'", sql)
+        self.assertIn('dc.bloque = ANY(%s)', sql)
+        self.assertEqual(data, ('resuelto', ej.id, ['objeto', 'cuantia']))
+
     def test_resumen_no_es_reprocesable(self):
         self.assertNotIn('resumen', registro_errores.ETAPAS_REPROCESABLES)
 

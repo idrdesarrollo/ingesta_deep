@@ -1,10 +1,14 @@
-"""Cliente LLM de la estandarización. Único código del robot que habla con un LLM.
+"""Cliente LLM remoto del robot (OpenRouter): estandarización y resumen.
 
 - `cargar_config()`: configuración desde variables de entorno (+ `.env`).
+  La comparten la estandarización y keywords/resumen.py (mismo LLM_MODELO).
+- `peticion()`: UNA petición a OpenRouter (API compatible con OpenAI) con
+  `response_format` json_schema estricto. Devuelve el contenido y el consumo;
+  lanza `ErrorHTTP` o las excepciones de `requests`. Cada llamador decide sus
+  reintentos y qué es un fallo.
 - `construir_mensajes()`: prompt versionado (`prompts/estandarizacion_vN.md`)
   con los hechos BDNS y el documento en bloques separados.
-- `estandarizar()`: OpenRouter (API compatible con OpenAI) con
-  `response_format` json_schema estricto, validación Pydantic y un reintento;
+- `estandarizar()`: `peticion()` con validación Pydantic y un reintento;
   o el modo simulado (`LLM_PROVEEDOR=simulado`), determinista, sin red ni coste.
 
 La clave nunca se registra ni aparece en los mensajes de error.
@@ -38,6 +42,14 @@ NIVELES_DEFECTO = ("azul", "oportunidad")
 
 class ConfigInvalida(ValueError):
     pass
+
+
+class ErrorHTTP(RuntimeError):
+    """Respuesta HTTP >= 400 de OpenRouter (`status`), sin la clave en el texto."""
+
+    def __init__(self, status: int, texto: str):
+        super().__init__(f"HTTP {status}: {texto}")
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -168,38 +180,49 @@ def _sin_vallas(contenido: str) -> str:
     return contenido
 
 
-def _openrouter(config: Config, mensajes: list[dict]) -> ResultadoLLM:
-    resultado = ResultadoLLM(None, None, VERSION_PROMPT, config.modelo)
+def peticion(config: Config, mensajes: list[dict], nombre_esquema: str, esquema: dict,
+             timeout: int = TIMEOUT_S) -> tuple[str, dict]:
+    """(contenido sin vallas de código, `usage`) de una petición. ErrorHTTP si
+    la respuesta es >= 400; ValueError si llega sin contenido; las excepciones
+    de red de `requests` se propagan. Sin `max_tokens`: los modelos que razonan
+    gastan el tope en el razonamiento y devuelven el contenido vacío."""
     cuerpo = {
         "model": config.modelo,
         "messages": mensajes,
         "temperature": 0,
         "response_format": {
             "type": "json_schema",
-            "json_schema": {
-                "name": "ficha_estandarizada_v2",
-                "strict": True,
-                "schema": esquema_estricto(),
-            },
+            "json_schema": {"name": nombre_esquema, "strict": True, "schema": esquema},
         },
         "usage": {"include": True},
     }
     cabeceras = {"Authorization": f"Bearer {config.api_key}",
                  "Content-Type": "application/json"}
+    resp = requests.post(f"{config.base_url}/chat/completions",
+                         json=cuerpo, headers=cabeceras, timeout=timeout)
+    if resp.status_code >= 400:
+        texto = resp.text[:300]
+        raise ErrorHTTP(resp.status_code,
+                        texto.replace(config.api_key, "***") if config.api_key else texto)
+    datos = resp.json()
+    eleccion = datos["choices"][0]
+    contenido = eleccion["message"].get("content")
+    if not contenido:
+        raise ValueError(f"respuesta sin contenido (finish_reason={eleccion.get('finish_reason')!r})")
+    return _sin_vallas(contenido), datos.get("usage") or {}
+
+
+def _openrouter(config: Config, mensajes: list[dict]) -> ResultadoLLM:
+    resultado = ResultadoLLM(None, None, VERSION_PROMPT, config.modelo)
     errores = []
     for intento in range(1, INTENTOS + 1):
         try:
-            resp = requests.post(f"{config.base_url}/chat/completions",
-                                 json=cuerpo, headers=cabeceras, timeout=TIMEOUT_S)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-            datos = resp.json()
-            uso = datos.get("usage") or {}
+            contenido, uso = peticion(config, mensajes, "ficha_estandarizada_v2",
+                                      esquema_estricto())
             resultado.tokens_entrada += int(uso.get("prompt_tokens") or 0)
             resultado.tokens_salida += int(uso.get("completion_tokens") or 0)
             resultado.coste += float(uso.get("cost") or 0)
-            contenido = datos["choices"][0]["message"]["content"]
-            resultado.ficha = validar_ficha(json.loads(_sin_vallas(contenido)))
+            resultado.ficha = validar_ficha(json.loads(contenido))
             resultado.error = None
             return resultado
         except ValidationError as e:

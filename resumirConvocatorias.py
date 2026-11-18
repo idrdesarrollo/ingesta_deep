@@ -1,10 +1,22 @@
-"""Título corto, resumen y objetivo de las convocatorias nuevas (migraciones 013 y 015).
+"""Título corto, resumen y objetivo de las convocatorias nuevas (migraciones 013, 015 y 016).
 
-Rellena convocatorias.titulo, resumen, resumen_version, objetivo y
-objetivo_fuentes con un LLM local (Ollama, keywords/resumen.py) a partir de
-los metadatos de BDNS y del comienzo de los fragmentos de los bloques objeto,
-beneficiarios y cuantia. El objetivo sale solo de esos fragmentos, con los
-ids de los que cita (objetivo_fuentes); sin fragmentos o sin cita, NULL.
+Rellena convocatorias.titulo, resumen, resumen_version, objetivo,
+objetivo_fuentes y objetivo_origen con el LLM de la estandarización
+(OpenRouter, LLM_MODELO; keywords/resumen.py) a partir de los metadatos de
+BDNS y del comienzo de los fragmentos de los bloques objeto, beneficiarios y
+cuantia. El objetivo siempre se pone: de las bases con los ids de los
+fragmentos que cita (origen 'bases') o, si no hay bases o no lo dicen, de los
+datos de BDNS (origen 'bdns', sin fuentes).
+
+Dos pasadas por ejecución, en este orden:
+1. objetivo: convocatorias ya resumidas sin objetivo, o con objetivo 'bdns'
+   que ahora tienen fragmentos (los documentos llegaron después). Rehace SOLO
+   el objetivo; el título y el resumen no se tocan. Un objetivo 'bdns' no se
+   cambia por otro 'bdns'.
+2. nuevas: sin titulo; título, resumen y objetivo.
+Un objetivo que sigue sin ser definitivo (resumen.objetivo_incompleto) se
+registra como error 'objetivo' y se reintenta en las ejecuciones siguientes
+hasta MAX_INTENTOS pendientes.
 
 - Solo convocatorias nuevas: sin titulo y con created_at >= --desde
   (obligatoria). Las anteriores no se tocan nunca.
@@ -16,16 +28,19 @@ ids de los que cita (objetivo_fuentes); sin fragmentos o sin cita, NULL.
   resumen.ESPERA_DIAS desde que entró. Las que no están abiertas no esperan:
   la ingesta no procesa sus documentos.
 
-Por lotes de --lote (50) por id, con commit por lote: si se corta, la
+--limite cuenta las dos pasadas juntas. Por lotes de --lote (50) por id, con commit por lote: si se corta, la
 siguiente ejecución sigue con lo pendiente. Una línea de log por lote.
 
-Ollama sin responder (o sin el modelo): aviso y código 0, sin registrar
-nada; las pendientes se recogen en la siguiente ejecución. Un fallo de una
-convocatoria se registra en errores_procesamiento (etapa 'resumen') y se deja
-de intentar tras MAX_INTENTOS fallos pendientes.
+Configuración (OPENROUTER_API_KEY, LLM_MODELO... de .env) no válida, o
+LLM_PROVEEDOR=simulado: código 2 sin conectar a la base. OpenRouter sin
+responder (red, 429, 5xx): aviso y código 0, sin registrar nada; lo pendiente
+se recoge en la siguiente ejecución. Clave rechazada o sin crédito (401, 402,
+403): para con código 1. Un fallo de una convocatoria se registra en
+errores_procesamiento (etapa 'resumen' en la pasada de nuevas, 'objetivo' en
+la del objetivo) y se deja de intentar tras MAX_INTENTOS fallos pendientes. Al final, tokens y coste de la ejecución.
 
 --ensayo CSV: abre la base en solo lectura y escribe lo que haría en el CSV.
-No escribe en la base, tampoco errores.
+No escribe en la base, tampoco errores (pero llama al LLM: tiene coste).
 
 Uso:
     python resumirConvocatorias.py --desde 2026-11-11 --limite 100 --ensayo resumen.csv
@@ -41,21 +56,20 @@ from datetime import date, datetime
 
 from psycopg2.extras import execute_values
 
+from keywords import llm_estandarizador as llm
 from keywords import resumen
 from keywords.db import conectar, conectar_transaccional
 from keywords.registro_errores import Ejecucion
 
 TAREA = "resumirConvocatorias"
 LOTE = 50
-HILOS = 8                 # peticiones a la vez a Ollama (OLLAMA_NUM_PARALLEL del servidor)
-MAX_INTENTOS = 3          # fallos 'resumen' pendientes tras los que una convocatoria se deja de intentar
+HILOS = 8                 # peticiones a la vez a OpenRouter
+MAX_INTENTOS = 3          # fallos pendientes ('resumen' u 'objetivo') tras los que se deja de intentar
 MAX_FRAGMENTOS = 4        # fragmentos por bloque que se leen (el texto se corta en resumen.entrada)
 
-# Pendiente y lista. Ver la docstring del módulo y design.md §4.
-PENDIENTE = """
-    c.titulo IS NULL
-    AND c.created_at >= %(desde)s
-    AND (c.estado_vigencia <> 'Abierta'
+# Lista: sus documentos ya están (o no los espera). Ver la docstring y design.md §4.
+LISTA = """
+    (c.estado_vigencia <> 'Abierta'
          OR c.created_at < now() - make_interval(days => %(espera)s)
          OR (NOT EXISTS (SELECT 1 FROM documentos d
                          WHERE d.convocatoria_id = c.id AND d.url IS NOT NULL
@@ -64,11 +78,34 @@ PENDIENTE = """
                            AND NOT EXISTS (SELECT 1 FROM errores_procesamiento e
                                            WHERE e.etapa = 'documento' AND e.documento_id = d.id))
              AND NOT EXISTS (SELECT 1 FROM documento_chunks dc
-                             WHERE dc.convocatoria_id = c.id AND dc.bloque IS NULL)))
-    AND c.id NOT IN (SELECT e.convocatoria_id FROM errores_procesamiento e
-                     WHERE e.etapa = 'resumen' AND e.estado = 'pendiente'
+                             WHERE dc.convocatoria_id = c.id AND dc.bloque IS NULL)))"""
+
+
+def _sin_tope(etapa: str) -> str:
+    return f"""c.id NOT IN (SELECT e.convocatoria_id FROM errores_procesamiento e
+                     WHERE e.etapa = '{etapa}' AND e.estado = 'pendiente'
                        AND e.convocatoria_id IS NOT NULL
                      GROUP BY e.convocatoria_id HAVING count(*) >= %(max_intentos)s)"""
+
+
+# Por pasada (modo): qué está pendiente. Las dos exigen LISTA y el tope de errores.
+PENDIENTE = {
+    "nuevas": f"""
+    c.titulo IS NULL
+    AND c.created_at >= %(desde)s
+    AND {LISTA}
+    AND {_sin_tope('resumen')}""",
+    "objetivo": f"""
+    c.titulo IS NOT NULL
+    AND c.created_at >= %(desde)s
+    AND (c.objetivo IS NULL
+         OR (c.objetivo_origen = 'bdns'
+             AND EXISTS (SELECT 1 FROM documento_chunks dc
+                         WHERE dc.convocatoria_id = c.id AND dc.bloque = ANY(%(bloques)s))))
+    AND {LISTA}
+    AND {_sin_tope('objetivo')}""",
+}
+ETAPA = {"nuevas": "resumen", "objetivo": "objetivo"}
 
 _NOMBRES = "ARRAY(SELECT ci.nombre FROM catalogo_items ci WHERE ci.id = ANY(c.{col}) ORDER BY ci.nombre)"
 
@@ -102,26 +139,37 @@ SQL_FRAGMENTOS = """
 SQL_ACTUALIZAR = """
     UPDATE convocatorias c
     SET titulo = v.titulo, resumen = v.resumen, resumen_version = v.version,
-        objetivo = v.objetivo, objetivo_fuentes = v.fuentes
-    FROM (VALUES %s) AS v(id, titulo, resumen, version, objetivo, fuentes)
+        objetivo = v.objetivo, objetivo_fuentes = v.fuentes, objetivo_origen = v.origen
+    FROM (VALUES %s) AS v(id, titulo, resumen, version, objetivo, fuentes, origen)
     WHERE c.id = v.id AND c.titulo IS NULL"""
+PLANTILLA = "(%s::bigint, %s::text, %s::text, %s::text, %s::text, %s::bigint[], %s::text)"
 
-CAMPOS_CSV = ["id", "codigo_bdns", "estado_vigencia", "bloques", "descripcion",
-              "titulo", "resumen", "objetivo", "objetivo_fuentes", "texto_citado",
-              "resumen_version"]
+# Solo el objetivo; nunca un 'bdns' por otro 'bdns'.
+SQL_OBJETIVO = """
+    UPDATE convocatorias c
+    SET objetivo = v.objetivo, objetivo_fuentes = v.fuentes, objetivo_origen = v.origen
+    FROM (VALUES %s) AS v(id, objetivo, fuentes, origen)
+    WHERE c.id = v.id AND c.titulo IS NOT NULL AND v.objetivo IS NOT NULL
+      AND (c.objetivo IS NULL OR (c.objetivo_origen = 'bdns' AND v.origen = 'bases'))"""
+PLANTILLA_OBJETIVO = "(%s::bigint, %s::text, %s::bigint[], %s::text)"
+
+CAMPOS_CSV = ["modo", "id", "codigo_bdns", "estado_vigencia", "bloques", "descripcion",
+              "titulo", "resumen", "objetivo", "objetivo_origen", "objetivo_fuentes",
+              "texto_citado", "resumen_version"]
 MAX_CITADO = 300          # caracteres de cada fragmento citado en el CSV de ensayo
 
 
 class Selector:
-    """Recorre por lotes, por id, las convocatorias pendientes y listas."""
+    """Recorre por lotes, por id, las convocatorias pendientes y listas de una
+    pasada (`modo`: 'nuevas' u 'objetivo')."""
 
-    def __init__(self, cur, desde, *, codigo=None, lote=LOTE):
-        filtro = [PENDIENTE]
+    def __init__(self, cur, desde, *, modo="nuevas", codigo=None, lote=LOTE):
+        filtro = [PENDIENTE[modo]]
         if codigo:
             filtro.append("c.codigo_bdns = %(codigo)s")
         self.where = " AND ".join(filtro)
         self.params = dict(desde=desde, espera=resumen.ESPERA_DIAS, max_intentos=MAX_INTENTOS,
-                           codigo=codigo, lote=lote)
+                           bloques=list(resumen.BLOQUES_ENTRADA), codigo=codigo, lote=lote)
         self.cur = cur
 
     def total(self) -> int:
@@ -145,35 +193,46 @@ class Selector:
         return filas
 
 
+PARADA = (resumen.ServicioNoDisponible, resumen.AccesoDenegado)
+
+
 def por_llm(filas, resumir, hilos=HILOS):
-    """(salida, fallos, caido). `caido` es la excepción OllamaNoDisponible si el
-    servidor dejó de responder: lo ya resumido del lote se escribe igual."""
+    """(salida, fallos, caido): salida [(fila, resumen.Resumen)]. `caido` es la
+    excepción ServicioNoDisponible o AccesoDenegado si el servicio dejó de
+    responder o rechazó la clave: no es fallo de la convocatoria y no se
+    registra; lo ya resumido del lote se escribe igual."""
 
     def una(f):
         try:
             return f, resumir(f, f["fragmentos"]), None
-        except Exception as e:                      # OllamaNoDisponible incluida
+        except Exception as e:                      # PARADA incluida
             return f, None, e
 
     salida, fallos, caido = [], [], None
     with ThreadPoolExecutor(hilos) as ex:
         for f, resultado, error in ex.map(una, filas):
-            if isinstance(error, resumen.OllamaNoDisponible):
-                caido = caido or error
+            if isinstance(error, PARADA):
+                if not isinstance(caido, resumen.AccesoDenegado):
+                    caido = error
             elif error is not None:
                 fallos.append((f, error))
             else:
-                salida.append((f, *resultado))
+                salida.append((f, resultado))
     return salida, fallos, caido
 
 
 class Salida:
-    """Destino de los resultados: la base (commit por lote) o un CSV (ensayo)."""
+    """Destino de los resultados: la base (commit por lote) o un CSV (ensayo).
+    `modo` es la pasada en curso: decide qué se escribe y la etapa de los errores."""
 
-    def __init__(self, conn, ejecucion, csv_path=None):
-        self.conn, self.ejecucion = conn, ejecucion
-        self.guardadas, self.errores, self.con_objetivo = 0, 0, 0
-        self.version = resumen.version()
+    def __init__(self, conn, ejecucion, modelo, csv_path=None):
+        self.conn, self.ejecucion, self.modelo = conn, ejecucion, modelo
+        self.modo = "nuevas"
+        self.vistas = 0                                  # filas recibidas, de las dos pasadas
+        self.guardadas, self.completados, self.errores = 0, 0, 0
+        self.con_objetivo, self.de_bases, self.incompletos = 0, 0, 0
+        self.tokens_entrada, self.tokens_salida, self.coste = 0, 0, 0.0
+        self.version = resumen.version(modelo)
         self._csv = None
         if csv_path:
             self._fichero = open(csv_path, "w", encoding="utf-8", newline="")
@@ -181,37 +240,66 @@ class Salida:
             self._csv.writeheader()
 
     def guardar(self, salida, fallos):
-        self.con_objetivo += sum(1 for *_, objetivo, _ in salida if objetivo)
+        nuevas = self.modo == "nuevas"
+        self.vistas += len(salida) + len(fallos)
+        incompletos = [(f, r) for f, r in salida if resumen.objetivo_incompleto(r, f["fragmentos"])]
+        for _, r in salida:
+            self.con_objetivo += bool(r.objetivo)
+            self.de_bases += r.objetivo_origen == "bases"
+            self.tokens_entrada += r.tokens_entrada
+            self.tokens_salida += r.tokens_salida
+            self.coste += r.coste
         if self._csv:
-            for f, titulo, resumen_, objetivo, fuentes in salida:
+            for f, r in salida:
                 textos = {i: t for i, _, t in f["fragmentos"]}
+                fuentes = r.objetivo_fuentes or ()
                 self._csv.writerow(dict(
-                    id=f["id"], codigo_bdns=f["codigo_bdns"], estado_vigencia=f["estado_vigencia"],
+                    modo=self.modo, id=f["id"], codigo_bdns=f["codigo_bdns"],
+                    estado_vigencia=f["estado_vigencia"],
                     bloques=",".join(sorted({b for _, b, _ in f["fragmentos"]})),
-                    descripcion=f["descripcion"], titulo=titulo, resumen=resumen_,
-                    objetivo=objetivo or "", objetivo_fuentes=",".join(map(str, fuentes or ())),
+                    descripcion=f["descripcion"],
+                    titulo=r.titulo if nuevas else "", resumen=r.resumen if nuevas else "",
+                    objetivo=r.objetivo or "", objetivo_origen=r.objetivo_origen or "",
+                    objetivo_fuentes=",".join(map(str, fuentes)),
                     texto_citado=" | ".join(" ".join(str(textos[i]).split())[:MAX_CITADO]
-                                            for i in fuentes or ()),
-                    resumen_version=self.version))
-            self.guardadas += len(salida)
+                                            for i in fuentes),
+                    resumen_version=self.version if nuevas else ""))
+            if nuevas:
+                self.guardadas += len(salida)
+            else:
+                self.completados += sum(r.objetivo is not None for _, r in salida)
         elif salida:
             with self.conn.cursor() as cur:
-                execute_values(cur, SQL_ACTUALIZAR,
-                               [(f["id"], t, r, self.version, o, fu) for f, t, r, o, fu in salida],
-                               template="(%s::bigint, %s::text, %s::text, %s::text, %s::text,"
-                                        " %s::bigint[])",
-                               page_size=len(salida))
-                self.guardadas += cur.rowcount
+                if nuevas:
+                    execute_values(cur, SQL_ACTUALIZAR,
+                                   [(f["id"], r.titulo, r.resumen, self.version, r.objetivo,
+                                     r.objetivo_fuentes, r.objetivo_origen) for f, r in salida],
+                                   template=PLANTILLA, page_size=len(salida))
+                    self.guardadas += cur.rowcount
+                else:
+                    execute_values(cur, SQL_OBJETIVO,
+                                   [(f["id"], r.objetivo, r.objetivo_fuentes, r.objetivo_origen)
+                                    for f, r in salida],
+                                   template=PLANTILLA_OBJETIVO, page_size=len(salida))
+                    self.completados += cur.rowcount
             self.conn.commit()
+        contexto = {"modelo": self.modelo, "version": self.version, "pasada": self.modo}
+        self.incompletos += len(incompletos)
+        for f, r in incompletos:
+            self._error("objetivo", f, ValueError(
+                "sin objetivo" if r.objetivo is None
+                else "el modelo no cita ningún fragmento de las bases para el objetivo"), contexto)
         for f, error in fallos:
             self.errores += 1
-            if self.ejecucion:
-                self.ejecucion.registrar(
-                    "resumen", error, codigo_bdns=f["codigo_bdns"], convocatoria_id=f["id"],
-                    contexto={"modelo": resumen.MODELO_LLM, "version": self.version})
-            else:
-                print(f"  ✗ convocatoria {f['codigo_bdns']}: {type(error).__name__}: {error}",
-                      file=sys.stderr, flush=True)
+            self._error(ETAPA[self.modo], f, error, contexto)
+
+    def _error(self, etapa, f, error, contexto):
+        if self.ejecucion:
+            self.ejecucion.registrar(etapa, error, codigo_bdns=f["codigo_bdns"],
+                                     convocatoria_id=f["id"], contexto=contexto)
+        else:
+            print(f"  ✗ convocatoria {f['codigo_bdns']} ({etapa}): {type(error).__name__}: {error}",
+                  file=sys.stderr, flush=True)
 
     def cerrar(self, csv_path=None):
         if self._csv:
@@ -224,12 +312,13 @@ def _duracion(seg: float) -> str:
     return f"{seg // 3600} h {seg % 3600 // 60:02d} min" if seg >= 3600 else f"{seg // 60} min {seg % 60:02d} s"
 
 
-def recorrer(selector, resumir_lote, salida, *, limite=None) -> bool:
-    """Procesa lotes hasta acabar o llegar a `limite`. False si Ollama cayó."""
+def recorrer(selector, resumir_lote, salida, *, limite=None, que="convocatorias pendientes y listas"):
+    """Procesa lotes hasta acabar o llegar a `limite`. Devuelve la excepción
+    de PARADA si el servicio cayó o rechazó la clave (None si no)."""
     total = selector.total()
     if limite:
         total = min(total, limite)
-    print(f"{total} convocatorias pendientes y listas", flush=True)
+    print(f"{total} {que}", flush=True)
     hechas, ultimo, n, t0 = 0, 0, 0, time.time()
     while hechas < total:
         filas = selector.lote(ultimo)[: total - hechas]
@@ -245,32 +334,47 @@ def recorrer(selector, resumir_lote, salida, *, limite=None) -> bool:
               f"({100 * hechas / max(total, 1):.1f} %) · {cps:.2f} conv/s · "
               f"faltan {_duracion((total - hechas) / cps)} · resumidas {len(res)}"
               f" · errores {len(fallos)}", flush=True)
+        if isinstance(caido, resumen.AccesoDenegado):
+            print(f"[ERROR] OpenRouter rechaza la petición: {caido}. Revisa OPENROUTER_API_KEY "
+                  f"y el crédito.", flush=True)
+            return caido
         if caido:
-            print(f"[AVISO] Ollama dejó de responder: {caido}. Lo pendiente se recoge en la "
+            print(f"[AVISO] OpenRouter no responde: {caido}. Lo pendiente se recoge en la "
                   f"siguiente ejecución.", flush=True)
-            return False
-    return True
+            return caido
+    return None
 
 
-def ejecutar(conn, ejecucion, args, resumir=resumen.resumir_llm, comprobar=resumen.comprobar) -> int:
-    try:
-        comprobar()
-    except resumen.OllamaNoDisponible as e:
-        print(f"[AVISO] {e}. Se omite el resumen de convocatorias; las pendientes se "
-              f"recogen en la siguiente ejecución.", flush=True)
-        return 0
-    salida = Salida(conn, ejecucion, args.ensayo)
+def ejecutar(conn, ejecucion, args, config, resumir=resumen.resumir_llm) -> int:
+    """0 si acaba o el servicio no responde; 1 si OpenRouter rechaza la clave."""
+    salida = Salida(conn, ejecucion, config.modelo, args.ensayo)
     cur = conn.cursor()
     try:
-        print(f"LLM: {resumen.MODELO_LLM} en {resumen.OLLAMA_URL}, {args.hilos} a la vez, "
+        print(f"LLM: {config.modelo} en {config.base_url}, {args.hilos} a la vez, "
               f"versión {salida.version}, convocatorias desde {args.desde}", flush=True)
-        sel = Selector(cur, args.desde, codigo=args.codigo, lote=args.lote)
-        recorrer(sel, lambda filas: por_llm(filas, resumir, args.hilos), salida, limite=args.limite)
-        return 0
+        lote = lambda filas: por_llm(filas, lambda f, fr: resumir(config, f, fr), args.hilos)
+        caido, restante = None, args.limite
+        # Primero el objetivo: así lo que se resume en esta ejecución no se repite enseguida.
+        for modo, que in (("objetivo", "convocatorias resumidas con el objetivo por completar"),
+                          ("nuevas", "convocatorias nuevas pendientes y listas")):
+            salida.modo = modo
+            sel = Selector(cur, args.desde, modo=modo, codigo=args.codigo, lote=args.lote)
+            antes = salida.vistas
+            caido = recorrer(sel, lote, salida, limite=restante, que=que)
+            if caido:
+                break
+            if restante:
+                restante -= salida.vistas - antes
+                if restante <= 0:
+                    break
+        return 1 if isinstance(caido, resumen.AccesoDenegado) else 0
     finally:
         cur.close()
-        print(f"Convocatorias resumidas: {salida.guardadas} (con objetivo: {salida.con_objetivo})"
-              f" · con error: {salida.errores}")
+        print(f"Convocatorias resumidas: {salida.guardadas} · objetivos completados: "
+              f"{salida.completados} · objetivo de las bases: {salida.de_bases}, "
+              f"de BDNS: {salida.con_objetivo - salida.de_bases}, por completar: "
+              f"{salida.incompletos} · con error: {salida.errores} · tokens "
+              f"{salida.tokens_entrada} + {salida.tokens_salida} · coste {salida.coste:.4f} $")
         salida.cerrar(args.ensayo)
 
 
@@ -302,6 +406,11 @@ def argumentos(argv=None):
 
 def main(argv=None) -> int:
     args = argumentos(argv)                         # antes de conectar: sin --desde no se toca nada
+    try:
+        config = resumen.cargar_config()
+    except llm.ConfigInvalida as e:
+        print(f"Error de configuración: {e}", file=sys.stderr)
+        return 2
     conn = conectar_transaccional()
     if args.ensayo:
         conn.set_session(readonly=True)
@@ -310,9 +419,10 @@ def main(argv=None) -> int:
         db = conectar()
         ejecucion = Ejecucion(db, TAREA)
     try:
-        codigo = ejecutar(conn, ejecucion, args)
+        codigo = ejecutar(conn, ejecucion, args, config)
         if ejecucion:
             ejecucion.resolver_resumenes()
+            ejecucion.resolver_objetivos(resumen.BLOQUES_ENTRADA)
         return codigo
     finally:
         if ejecucion:

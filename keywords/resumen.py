@@ -1,8 +1,8 @@
-"""Título corto, resumen y objetivo de una convocatoria con un LLM local (Ollama).
+"""Título corto, resumen y objetivo de una convocatoria con un LLM remoto.
 
 Lo usa resumirConvocatorias.py (migración 013: convocatorias.titulo, resumen y
-resumen_version; migración 015: objetivo y objetivo_fuentes). El prompt, el
-esquema y la versión viven solo aquí.
+resumen_version; 015 y 016: objetivo, objetivo_fuentes y objetivo_origen). El
+prompt, el esquema y la versión viven solo aquí.
 
 Entrada: los metadatos de BDNS de la convocatoria (`meta`, un dict con las
 claves de CAMPOS y de LISTAS) y sus fragmentos de los bloques BLOQUES_ENTRADA
@@ -10,32 +10,39 @@ claves de CAMPOS y de LISTAS) y sus fragmentos de los bloques BLOQUES_ENTRADA
 documento). Los fragmentos que ve el modelo van numerados [F1], [F2]...
 (seleccion()). Sin fragmentos se resume solo con los metadatos.
 
-Salida: (titulo, resumen, objetivo, objetivo_fuentes) ya normalizados
-(normalizar()). El objetivo sale SOLO de las bases: el modelo cita los
-fragmentos que lo justifican y objetivo_fuentes son sus ids. Sin fragmentos,
-o sin ninguna cita a un fragmento dado, objetivo y objetivo_fuentes son None:
-no se deduce de los datos de BDNS. Todo se genera una sola vez: si cambia el
-prompt, sube VERSION_PROMPT para que resumen_version distinga lo nuevo; lo ya
-guardado no se regenera.
+Salida: (titulo, resumen, objetivo, objetivo_fuentes, objetivo_origen) ya
+normalizados (normalizar()). El objetivo sale de las bases cuando el modelo
+cita algún fragmento dado (origen 'bases', objetivo_fuentes con sus ids); si
+no, de los datos de BDNS (origen 'bdns', sin fuentes). Un objetivo 'bdns' con
+fragmentos dados está incompleto (objetivo_incompleto()): la tarea lo vuelve
+a intentar con las bases. El título y el resumen se generan una sola vez: si
+cambia el prompt, sube VERSION_PROMPT para que resumen_version distinga lo
+nuevo; lo ya guardado no se regenera.
 
-La conexión con Ollama (OLLAMA_URL, OllamaNoDisponible, comprobar_ollama) es la
-de keywords/bloques.py, para no tener dos comprobaciones del servidor.
+LLM: el de la estandarización (OpenRouter, LLM_MODELO, OPENROUTER_API_KEY;
+keywords/llm_estandarizador.py: cargar_config() y peticion()). Ya no usa
+Ollama local. Errores de resumir_llm():
+- ServicioNoDisponible: red, 429 o 5xx tras los reintentos. La tarea para sin
+  registrar nada; lo pendiente se recoge en la siguiente ejecución.
+- AccesoDenegado: 401/402/403 (clave o crédito). La tarea para con código 1.
+- Cualquier otra excepción: fallo de esa convocatoria.
 """
 import json
-import os
 import re
+import time
+from collections import namedtuple
 from datetime import date
 from decimal import Decimal
 
 import requests
 
-from keywords.bloques import MODELO_LLM as _MODELO_BLOQUES
-from keywords.bloques import OLLAMA_URL, OllamaNoDisponible, comprobar_ollama
+from keywords import llm_estandarizador as llm
 
-VERSION_PROMPT = "3"                 # súbela si cambian INSTRUCCIONES, entrada() o los topes
-MODELO_LLM = os.environ.get("RESUMEN_MODELO", _MODELO_BLOQUES)
+VERSION_PROMPT = "6"                 # súbela si cambian INSTRUCCIONES, entrada() o los topes
+INTENTOS = 2                         # peticiones por convocatoria (fallo transitorio o respuesta no válida)
+ESPERA_REINTENTO_S = 5
 MAX_TITULO = 90                      # caracteres del título guardado
-MAX_TEXTO_BLOQUE = 1500              # caracteres de cada bloque que ve el modelo
+MAX_TEXTO_BLOQUE = 4000              # caracteres de cada bloque que ve el modelo
 MAX_OBJETIVO = 500                   # caracteres del objetivo guardado (el prompt pide 400)
 BLOQUES_ENTRADA = ("objeto", "beneficiarios", "cuantia")
 ESPERA_DIAS = 2                      # días que una convocatoria abierta espera a sus documentos
@@ -58,23 +65,25 @@ Recibes los datos de BDNS de la convocatoria y, si los hay, fragmentos numerados
 Título:
 - Como mucho 80 caracteres. Di qué se subvenciona y, si cabe, para quién o dónde. Ejemplo: Ayudas a la digitalización del pequeño comercio de Aragón
 - No copies fórmulas administrativas: nada de "Extracto de", "Resolución de", "Orden de", "por la que se convocan", fechas de la norma ni números de expediente.
+- Si el título oficial dice el sector o la actividad (por ejemplo "(Agricultura)"), manda sobre los sectores de BDNS.
 
 Resumen:
 - De 2 a 3 frases, en lenguaje llano y bien concordadas (se subvencionan los proyectos..., pueden pedirla...).
 - Qué se subvenciona, quién puede pedirlo y, si los datos lo dicen, la cuantía y el plazo de solicitud.
 - No repitas el título como primera frase: empieza aportando algo más.
 
-Objetivo:
-- La finalidad de la convocatoria tal como la dicen las bases: qué se quiere conseguir con estas ayudas. De 1 a 2 frases y como mucho 400 caracteres. No copies el resumen.
-- En objetivo_citas pon los números de los fragmentos que dicen esa finalidad: [F2] se cita como 2.
-- Sale solo del texto de las bases. Si no hay texto de las bases o no dice la finalidad, devuelve objetivo "" y objetivo_citas []. Nunca lo deduzcas del título oficial ni de los datos de BDNS.
+Objetivo (siempre lo hay):
+- La finalidad de la convocatoria: para qué son estas ayudas, qué se quiere conseguir. De 1 a 2 frases y como mucho 400 caracteres. No copies el resumen ni digas que se convocan ayudas ("Convocar subvenciones para..." no es una finalidad).
+- Siempre en español: si el fragmento está en catalán, gallego o euskera, tradúcelo; no copies palabras de esas lenguas.
+- Si las bases dicen la finalidad, sale de ese texto, y en objetivo_citas pon solo los números de los fragmentos donde está escrita: [F2] se cita como 2. Suele estar en un fragmento del objeto. No cites fragmentos que no la dicen (beneficiarios, anexos, encabezados, firmas).
+- Si no hay texto de las bases o no dicen la finalidad, escríbela a partir del título oficial y la finalidad de BDNS, sin añadir nada que no digan, y deja objetivo_citas [].
 
 Reglas:
 - Escribe siempre en español, aunque la convocatoria esté en otra lengua.
 - Usa solo lo que aparece en los datos recibidos. Si no consta la cuantía, el plazo o los beneficiarios, no los menciones ni los supongas.
 - El presupuesto total es el dinero de toda la convocatoria, no lo que recibe cada beneficiario: preséntalo como presupuesto total, nunca como "hasta X €" ni como cuantía máxima. La ayuda por beneficiario solo si la dice el texto de las bases.
 - El tipo de beneficiario de BDNS es una categoría genérica. Si el texto de las bases dice quién puede pedir la ayuda, usa eso; si no, menciona la categoría de BDNS sin adornarla.
-- Para el lugar, usa el municipio, la provincia o la comunidad tal como aparecen en el órgano convocante o en las regiones.
+- Para el lugar, usa el municipio, la provincia o la comunidad tal como aparecen en el órgano convocante o en las regiones, letra por letra.
 - Sin comillas, sin markdown y sin empezar por "Esta convocatoria tiene por objeto".
 Responde solo con JSON: {"titulo": "...", "resumen": "...", "objetivo": "...", "objetivo_citas": [1]}"""
 
@@ -91,14 +100,33 @@ LISTAS = (("beneficiarios", "Tipo de beneficiario (categoría genérica de BDNS)
           ("instrumentos", "Instrumentos"))
 
 
-def version(modelo: str = None) -> str:
+Resumen = namedtuple("Resumen", "titulo resumen objetivo objetivo_fuentes objetivo_origen "
+                                 "tokens_entrada tokens_salida coste")
+
+
+class ServicioNoDisponible(RuntimeError):
+    """OpenRouter no responde (red, 429, 5xx): se reintenta otro día."""
+
+
+class AccesoDenegado(RuntimeError):
+    """OpenRouter rechaza la clave o no hay crédito (401, 402, 403)."""
+
+
+def cargar_config(environ=None) -> llm.Config:
+    """La configuración de la estandarización (LLM_MODELO, OPENROUTER_API_KEY...).
+    ConfigInvalida si falta algo o con LLM_PROVEEDOR=simulado: el resumen no
+    se regenera nunca, así que un texto simulado se quedaría para siempre."""
+    config = llm.cargar_config(llm.entorno_con_dotenv(environ=environ))
+    if config.proveedor != "openrouter":
+        raise llm.ConfigInvalida(
+            f"el resumen necesita LLM_PROVEEDOR=openrouter, no {config.proveedor!r}: "
+            f"guarda los textos una sola vez")
+    return config
+
+
+def version(modelo: str) -> str:
     """resumen_version de lo que genera el LLM: prompt + modelo."""
-    return f"resumen-{VERSION_PROMPT}-{modelo or MODELO_LLM}"
-
-
-def comprobar(url: str = None) -> None:
-    """OllamaNoDisponible si el servidor no responde o no tiene MODELO_LLM."""
-    comprobar_ollama(modelo=MODELO_LLM, url=url)
+    return f"resumen-{VERSION_PROMPT}-{modelo}"
 
 
 def _limpio(texto) -> str:
@@ -193,8 +221,8 @@ def entrada(meta: dict, fragmentos=()) -> str:
 
     vistos = seleccion(fragmentos)
     if not vistos:
-        lineas.append("\nNo hay texto de las bases: usa solo los datos de BDNS para el título "
-                      "y el resumen, y deja el objetivo vacío.")
+        lineas.append("\nNo hay texto de las bases: usa solo los datos de BDNS; el objetivo, "
+                      "a partir del título oficial y la finalidad, con objetivo_citas [].")
     actual = None
     for n, (_, bloque, texto) in enumerate(vistos, 1):
         if bloque != actual:
@@ -205,23 +233,31 @@ def entrada(meta: dict, fragmentos=()) -> str:
 
 
 def _objetivo(salida: dict, ids) -> tuple:
-    """(objetivo, ids de los fragmentos citados), o (None, None) si falta el
-    texto o no cita ningún fragmento dado (1..len(ids)): sin cita no se guarda."""
+    """(objetivo, fuentes, origen): con alguna cita a un fragmento dado
+    (1..len(ids)), (texto, ids citados, 'bases'); sin cita válida, (texto,
+    None, 'bdns'); sin texto, (None, None, None)."""
     texto = _limpio(salida.get("objetivo")).strip("\"'«»“” ")
+    if not texto:
+        return None, None, None
     citas = [c for c in salida.get("objetivo_citas") or ()
              if isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= len(ids)]
     fuentes = list(dict.fromkeys(ids[c - 1] for c in citas))
-    if not texto or not fuentes:
-        return None, None
     if len(texto) > MAX_OBJETIVO:
         corte = texto[:MAX_OBJETIVO]
         fin = corte.rfind(". ")
         texto = corte[:fin + 1] if fin > 0 else corte.rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
-    return texto, fuentes
+    return (texto, fuentes, "bases") if fuentes else (texto, None, "bdns")
+
+
+def objetivo_incompleto(r, fragmentos=()) -> bool:
+    """El objetivo de `r` no es definitivo: falta, o es 'bdns' habiendo texto de
+    las bases que el modelo pudo citar. La tarea registra un error 'objetivo' y
+    lo vuelve a intentar (con tope)."""
+    return r.objetivo is None or (r.objetivo_origen != "bases" and bool(seleccion(fragmentos)))
 
 
 def normalizar(salida: dict, ids=()) -> tuple:
-    """(titulo, resumen, objetivo, objetivo_fuentes) limpios; el título, a
+    """(titulo, resumen, objetivo, objetivo_fuentes, objetivo_origen) limpios; el título, a
     MAX_TITULO sin partir palabras. `ids`: los de seleccion(), en orden (la
     cita n es ids[n-1]). ValueError si el título o el resumen quedan vacíos."""
     titulo = _limpio(salida.get("titulo")).strip("\"'«»“” ").rstrip(".")
@@ -242,18 +278,32 @@ def mensajes_llm(meta, fragmentos=()) -> list:
             {"role": "user", "content": entrada(meta, fragmentos)}]
 
 
-def resumir_llm(meta, fragmentos=(), modelo: str = None, url: str = None, timeout: int = 180) -> tuple:
-    """(titulo, resumen, objetivo, objetivo_fuentes) de una convocatoria
-    (ver normalizar()). OllamaNoDisponible si no hay
-    conexión con el servidor; cualquier otra excepción es un fallo de esta
-    convocatoria."""
-    cuerpo = {"model": modelo or MODELO_LLM, "messages": mensajes_llm(meta, fragmentos),
-              "stream": False, "format": ESQUEMA_LLM, "think": False, "keep_alive": "10m",
-              "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 500}}
-    try:
-        r = requests.post(f"{url or OLLAMA_URL}/api/chat", json=cuerpo, timeout=timeout)
-    except requests.ConnectionError as e:
-        raise OllamaNoDisponible(str(e)) from e
-    r.raise_for_status()
+def resumir_llm(config: llm.Config, meta, fragmentos=(), espera_s: float = ESPERA_REINTENTO_S) -> Resumen:
+    """Resumen de una convocatoria (ver normalizar()), con hasta INTENTOS
+    peticiones. ServicioNoDisponible / AccesoDenegado: ver el docstring del
+    módulo; cualquier otra excepción es un fallo de esta convocatoria."""
+    mensajes = mensajes_llm(meta, fragmentos)
     ids = [id_ for id_, _, _ in seleccion(fragmentos)]
-    return normalizar(json.loads(r.json()["message"]["content"]), ids)
+    tokens_entrada = tokens_salida = 0
+    coste = 0.0
+    for intento in range(1, INTENTOS + 1):
+        try:
+            contenido, uso = llm.peticion(config, mensajes, "resumen_convocatoria", ESQUEMA_LLM)
+            tokens_entrada += int(uso.get("prompt_tokens") or 0)
+            tokens_salida += int(uso.get("completion_tokens") or 0)
+            coste += float(uso.get("cost") or 0)
+            return Resumen(*normalizar(json.loads(contenido), ids),
+                           tokens_entrada, tokens_salida, coste)
+        except llm.ErrorHTTP as e:
+            if e.status in (401, 402, 403):
+                raise AccesoDenegado(str(e)) from e
+            transitorio = e.status == 429 or e.status >= 500
+            if intento == INTENTOS:
+                raise ServicioNoDisponible(str(e)) if transitorio else e
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if intento == INTENTOS:
+                raise ServicioNoDisponible(f"{type(e).__name__}: {e}") from e
+        except (ValueError, KeyError, IndexError, TypeError):    # JSON o forma de la respuesta
+            if intento == INTENTOS:
+                raise
+        time.sleep(espera_s)

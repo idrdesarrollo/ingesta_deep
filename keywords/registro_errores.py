@@ -180,6 +180,23 @@ class Ejecucion:
               RETURNING e.id''',
             ('resuelto', self.id))
 
+    def resolver_objetivos(self, bloques) -> int:
+        """resumirConvocatorias.py: los pendientes de 'objetivo' cuya
+        convocatoria ya tiene un objetivo definitivo: de las bases, o de BDNS
+        sin fragmentos de `bloques` (resumen.BLOQUES_ENTRADA) que citar."""
+        return self._cerrar(
+            _SQL_CERRAR + '''
+              AND e.etapa = 'objetivo'
+              AND EXISTS (SELECT 1 FROM convocatorias c
+                          WHERE c.id = e.convocatoria_id
+                            AND (c.objetivo_origen = 'bases'
+                                 OR (c.objetivo IS NOT NULL
+                                     AND NOT EXISTS (SELECT 1 FROM documento_chunks dc
+                                                     WHERE dc.convocatoria_id = c.id
+                                                       AND dc.bloque = ANY(%s)))))
+              RETURNING e.id''',
+            ('resuelto', self.id, list(bloques)))
+
     def _cerrar(self, sql: str, data: tuple) -> int:
         """Devuelve cuántos errores cerró (0 si el UPDATE falla: nunca lanza)."""
         try:

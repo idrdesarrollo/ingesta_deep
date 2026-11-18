@@ -1,4 +1,4 @@
-"""keywords/resumen.py sin Ollama: entrada, normalización y petición simulada."""
+"""keywords/resumen.py sin red: entrada, normalización y petición simulada."""
 import json
 import unittest
 from datetime import date
@@ -7,6 +7,7 @@ from unittest import mock
 
 import requests
 
+from keywords import llm_estandarizador as llm
 from keywords import resumen
 
 
@@ -77,7 +78,7 @@ class EntradaTest(unittest.TestCase):
         self.assertIn("No hay texto de las bases", resumen.entrada(meta()))
 
     def test_bloques_cortados_y_filtrados(self):
-        largo = "palabra " * 500
+        largo = "palabra " * 1000
         texto = resumen.entrada(meta(), [(1, "objeto", "Objeto:  digitalizar\ncomercios"),
                                          (2, "cuantia", largo), (3, "justificacion", "facturas")])
         self.assertIn("TEXTO DE LAS BASES (objeto)\n[F1] Objeto: digitalizar comercios", texto)
@@ -91,8 +92,8 @@ class EntradaTest(unittest.TestCase):
         self.assertLess(texto.index("(objeto)"), texto.index("(cuantia)"))
         self.assertIn("(objeto)\n[F1] o1\n[F2] o2\n\nTEXTO DE LAS BASES (cuantia)\n[F3] c", texto)
 
-    def test_sin_fragmentos_pide_objetivo_vacio(self):
-        self.assertIn("deja el objetivo vacío", resumen.entrada(meta()))
+    def test_sin_fragmentos_pide_objetivo_de_bdns(self):
+        self.assertIn("el objetivo, a partir del título oficial y la finalidad", resumen.entrada(meta()))
 
 
 class SeleccionTest(unittest.TestCase):
@@ -140,76 +141,133 @@ class ObjetivoTest(unittest.TestCase):
 
     def test_citas_pasan_a_ids_de_fragmento_sin_repetir(self):
         self.assertEqual(self.norm(citas=(3, 1, 3)),
-                         ("Impulsar la digitalización del comercio.", [103, 101]))
+                         ("Impulsar la digitalización del comercio.", [103, 101], "bases"))
 
     def test_citas_a_fragmentos_que_no_se_dieron_se_quitan(self):
         self.assertEqual(self.norm(citas=(0, 4, True, "2", 2))[1], [102])
 
-    def test_sin_cita_valida_no_hay_objetivo(self):
+    def test_sin_cita_valida_el_objetivo_es_de_bdns(self):
         for citas in ((), (0, 9), (True,)):
             with self.subTest(citas=citas):
-                self.assertEqual(self.norm(citas=citas), (None, None))
+                self.assertEqual(self.norm(citas=citas),
+                                 ("Impulsar la digitalización del comercio.", None, "bdns"))
 
-    def test_sin_fragmentos_no_hay_objetivo_aunque_cite(self):
-        self.assertEqual(self.norm(citas=(1,), ids=[]), (None, None))
+    def test_sin_fragmentos_es_de_bdns_aunque_cite(self):
+        self.assertEqual(self.norm(citas=(1,), ids=[])[1:], (None, "bdns"))
 
     def test_objetivo_vacio_o_ausente(self):
-        self.assertEqual(self.norm(objetivo="  "), (None, None))
+        self.assertEqual(self.norm(objetivo="  "), (None, None, None))
         self.assertEqual(resumen.normalizar({"titulo": "T", "resumen": "R."}, self.IDS)[2:],
-                         (None, None))
+                         (None, None, None))
+
+    def test_incompleto(self):
+        def r(objetivo, origen):
+            return resumen.Resumen("T", "R.", objetivo, None, origen, 0, 0, 0.0)
+        frag = [(1, "objeto", "texto")]
+        self.assertFalse(resumen.objetivo_incompleto(r("O.", "bases"), frag))
+        self.assertFalse(resumen.objetivo_incompleto(r("O.", "bdns"), []))      # sin bases: definitivo
+        self.assertFalse(resumen.objetivo_incompleto(r("O.", "bdns"), [(1, "anexo", "x")]))
+        self.assertTrue(resumen.objetivo_incompleto(r("O.", "bdns"), frag))     # pudo citar
+        self.assertTrue(resumen.objetivo_incompleto(r(None, None), []))
 
     def test_objetivo_largo_se_corta_en_una_frase(self):
         frase = "Fomentar la innovación en las pymes del sector. "
-        objetivo, _ = self.norm(objetivo=frase * 20)
+        objetivo, *_ = self.norm(objetivo=frase * 20)
         self.assertLessEqual(len(objetivo), resumen.MAX_OBJETIVO)
         self.assertTrue(objetivo.endswith("sector."))
 
     def test_objetivo_largo_sin_frases_se_corta_en_palabra(self):
-        objetivo, _ = self.norm(objetivo="ayudas " * 200)
+        objetivo, *_ = self.norm(objetivo="ayudas " * 200)
         self.assertLessEqual(len(objetivo), resumen.MAX_OBJETIVO + 1)
         self.assertTrue(objetivo.endswith("ayudas…"))
 
 
+CONFIG = llm.Config(proveedor="openrouter", api_key="clave-secreta", base_url="http://x",
+                    modelo="m1", max_caracteres=240000)
+
+
+def respuesta(contenido=None, status=200, uso=None, texto=""):
+    r = mock.Mock(status_code=status, text=texto)
+    r.json.return_value = {"choices": [{"message": {"content": json.dumps(contenido)}}],
+                           "usage": uso or {}}
+    return r
+
+
+BIEN = {"titulo": "T", "resumen": "R.", "objetivo": "O.", "objetivo_citas": [2]}
+
+
 class LlamadaTest(unittest.TestCase):
-    def _respuesta(self, contenido):
-        r = mock.Mock()
-        r.json.return_value = {"message": {"content": json.dumps(contenido)}}
-        return r
+    def llamar(self, *respuestas, fragmentos=()):
+        with mock.patch.object(llm.requests, "post", side_effect=list(respuestas)) as post:
+            try:
+                return resumen.resumir_llm(CONFIG, meta(), fragmentos, espera_s=0), post
+            except Exception as e:
+                e.post = post
+                raise
 
-    def test_cuerpo_de_la_peticion(self):
-        contenido = {"titulo": "T", "resumen": "R.", "objetivo": "O.", "objetivo_citas": [2]}
-        with mock.patch.object(resumen.requests, "post",
-                               return_value=self._respuesta(contenido)) as post:
-            self.assertEqual(resumen.resumir_llm(meta(), [(7, "cuantia", "c"), (9, "objeto", "o")],
-                                                 url="http://x"),
-                             ("T", "R.", "O.", [7]))            # [F2] es el de cuantía (orden fijo)
+    def test_cuerpo_de_la_peticion_y_resultado(self):
+        r, post = self.llamar(respuesta(BIEN, uso={"prompt_tokens": 900, "completion_tokens": 120,
+                                                   "cost": 0.0004}),
+                              fragmentos=[(7, "cuantia", "c"), (9, "objeto", "o")])
+        self.assertEqual(r, resumen.Resumen("T", "R.", "O.", [7], "bases", 900, 120, 0.0004))  # [F2] = cuantía
         url, = post.call_args.args
-        cuerpo = post.call_args.kwargs["json"]
-        self.assertEqual(url, "http://x/api/chat")
-        self.assertEqual(cuerpo["format"], resumen.ESQUEMA_LLM)
-        self.assertIs(cuerpo["think"], False)
-        self.assertEqual(cuerpo["options"]["temperature"], 0)
+        cuerpo, cabeceras = post.call_args.kwargs["json"], post.call_args.kwargs["headers"]
+        self.assertEqual(url, "http://x/chat/completions")
+        self.assertEqual(cuerpo["model"], "m1")
+        self.assertEqual(cuerpo["temperature"], 0)
+        self.assertNotIn("max_tokens", cuerpo)       # el razonamiento lo agotaría
+        esquema = cuerpo["response_format"]["json_schema"]
+        self.assertEqual((esquema["strict"], esquema["schema"]), (True, resumen.ESQUEMA_LLM))
         self.assertEqual(cuerpo["messages"][0]["content"], resumen.INSTRUCCIONES)
+        self.assertEqual(cabeceras["Authorization"], "Bearer clave-secreta")
 
-    def test_sin_conexion(self):
-        with mock.patch.object(resumen.requests, "post", side_effect=requests.ConnectionError("no")):
-            with self.assertRaises(resumen.OllamaNoDisponible):
-                resumen.resumir_llm(meta())
+    def test_fallo_transitorio_se_reintenta(self):
+        r, post = self.llamar(respuesta(status=503), respuesta(BIEN))
+        self.assertEqual(r.titulo, "T")
+        self.assertEqual(post.call_count, 2)
 
-    def test_respuesta_vacia_es_fallo_de_la_convocatoria(self):
-        with mock.patch.object(resumen.requests, "post",
-                               return_value=self._respuesta({"titulo": "T", "resumen": ""})):
-            with self.assertRaises(ValueError):
-                resumen.resumir_llm(meta())
+    def test_servicio_no_disponible(self):
+        for fallos in ([respuesta(status=503)] * 2, [respuesta(status=429)] * 2,
+                       [requests.ConnectionError("no")] * 2, [requests.Timeout("lento")] * 2):
+            with self.subTest(fallos=fallos[0]), self.assertRaises(resumen.ServicioNoDisponible):
+                self.llamar(*fallos)
+
+    def test_acceso_denegado_sin_reintentar_y_sin_la_clave(self):
+        with self.assertRaises(resumen.AccesoDenegado) as ctx:
+            self.llamar(respuesta(status=401, texto="clave clave-secreta no válida"))
+        self.assertEqual(ctx.exception.post.call_count, 1)
+        self.assertNotIn("clave-secreta", str(ctx.exception))
+
+    def test_peticion_rechazada_es_fallo_de_la_convocatoria(self):
+        with self.assertRaises(llm.ErrorHTTP) as ctx:
+            self.llamar(respuesta(status=400), respuesta(status=400))
+        self.assertNotIsInstance(ctx.exception, (resumen.ServicioNoDisponible, resumen.AccesoDenegado))
+
+    def test_respuesta_vacia_o_no_json_es_fallo_de_la_convocatoria(self):
+        malo = respuesta()
+        malo.json.return_value = {"choices": [{"message": {"content": "no es json"}}]}
+        sin_contenido = respuesta()
+        sin_contenido.json.return_value = {"choices": [{"message": {"content": None},
+                                                         "finish_reason": "length"}]}
+        for fallos in ([respuesta({"titulo": "T", "resumen": ""})] * 2, [malo, malo],
+                       [sin_contenido] * 2):
+            with self.subTest(), self.assertRaises(ValueError):
+                self.llamar(*fallos)
 
     def test_version(self):
         self.assertEqual(resumen.version("m1"), f"resumen-{resumen.VERSION_PROMPT}-m1")
         self.assertNotEqual(resumen.version("m1"), resumen.version("m2"))
 
-    def test_comprobar_usa_el_modelo_del_resumen(self):
-        with mock.patch.object(resumen, "comprobar_ollama") as comp:
-            resumen.comprobar()
-        self.assertEqual(comp.call_args.kwargs["modelo"], resumen.MODELO_LLM)
+
+class ConfigTest(unittest.TestCase):
+    def test_usa_la_de_la_estandarizacion(self):
+        c = resumen.cargar_config({"LLM_PROVEEDOR": "openrouter", "OPENROUTER_API_KEY": "k",
+                                   "LLM_MODELO": "proveedor/modelo"})
+        self.assertEqual(c.modelo, "proveedor/modelo")
+
+    def test_simulado_no_vale(self):
+        with self.assertRaises(llm.ConfigInvalida):
+            resumen.cargar_config({"LLM_PROVEEDOR": "simulado"})
 
 
 if __name__ == "__main__":
