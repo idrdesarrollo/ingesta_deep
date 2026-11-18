@@ -73,7 +73,7 @@
 
 ## 4. Proceso diario y documentación
 
-- [ ] 4.1 `ejecutar_ingesta.bat`:
+- [ ] 4.1 `ejecutar_ingesta.bat` (paso 6 activado el 2026-11-17 por petición del usuario; falta la ejecución completa):
   - paso `6/7 resumirConvocatorias` tras `clasificarBloques` con `--desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN%`;
   - la estandarización pasa a `7/7`;
   - variables `RESUMEN_DESDE` (día del despliegue − 1) y `LIMITE_RESUMEN=1000`, comentadas;

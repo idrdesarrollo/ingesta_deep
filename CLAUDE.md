@@ -74,7 +74,7 @@ vale aquí (código 2): escribiría textos falsos que no se regeneran. Cada
 ejecución tiene coste (el log da tokens y $; ~0,0012 $ por convocatoria con
 `deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 6/7 de
 `ejecutar_ingesta.bat`, después de `clasificarBloques` (usa sus bloques);
-hoy está DESACTIVADO (comentado) hasta el visto bueno del prompt.
+activado el 2026-11-17 con el visto bueno del usuario.
 - Sin `max_tokens` en la petición: el modelo razona y el tope se gastaba en el
   razonamiento (respuesta sin contenido, `finish_reason='length'`).
 - Objetivo (migraciones 015 y 016, misma llamada): siempre se pone.

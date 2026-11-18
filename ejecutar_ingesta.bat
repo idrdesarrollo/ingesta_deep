@@ -40,7 +40,8 @@ rem Paso 6: solo convocatorias que entraron en la base (created_at) desde esta
 rem fecha. Es el día anterior al despliegue (incluye las de ayer) y NO se cambia
 rem después: las convocatorias anteriores no se resumen nunca.
 set "RESUMEN_DESDE=2026-11-11"
-rem Paso 6: máximo de convocatorias que resume el LLM por ejecución.
+rem Paso 6: máximo de convocatorias que envía al LLM por ejecución, sumando la pasada
+rem del objetivo y la de nuevas (~0,0012 $ cada una: 1000 son ~1,2 $ como mucho).
 set "LIMITE_RESUMEN=1000"
 
 cd /d "%PROYECTO%"
@@ -72,12 +73,11 @@ rem Después de la ingesta: comparte la GPU con ella y ya ha terminado.
 call :inicio "5/7 clasificarBloques"
 "%PYTHON%" clasificarBloques.py --pasada diaria --desde-id %BLOQUES_DESDE_ID% --limite %LIMITE_BLOQUES% || goto :fallo
 
-rem Después de clasificarBloques: usa los bloques de los fragmentos.
-rem DESACTIVADO hasta cerrar resumen-titulo-convocatorias (objetivo + visto bueno
-rem del prompt, tarea 4.1): el resumen se escribe una sola vez y no se regenera.
-rem call :inicio "6/7 resumirConvocatorias"
-rem "%PYTHON%" resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN% || goto :fallo
-echo [%date% %time%] ----- 6/7 resumirConvocatorias: DESACTIVADO (ver ejecutar_ingesta.bat) -----
+rem Después de clasificarBloques: usa los bloques de los fragmentos. Primero completa
+rem el objetivo de las ya resumidas cuyas bases han llegado; después título, resumen
+rem y objetivo de las nuevas. Código 1 si OpenRouter rechaza la clave o no hay crédito.
+call :inicio "6/7 resumirConvocatorias"
+"%PYTHON%" resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN% || goto :fallo
 
 call :inicio "7/7 estandarizarConvocatorias"
 "%PYTHON%" estandarizarConvocatorias.py --pendientes --limite %LIMITE_ESTANDARIZACION% || goto :fallo
