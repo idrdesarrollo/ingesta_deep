@@ -4,6 +4,7 @@ siempre por consola."""
 import contextlib
 import io
 import unittest
+from datetime import date, timedelta
 from unittest import mock
 
 import convocatorias
@@ -95,6 +96,55 @@ class EjecutarBusquedaTest(unittest.TestCase):
             convocatoriasFecha.ejecutar_busqueda({})
         self.assertIn('0 errores registrados', salida.getvalue())
         self.assertTrue(db.cerrada)
+
+
+class RangoRecientesTest(unittest.TestCase):
+    HOY = date(2026, 11, 17)
+
+    def test_ejecucion_diaria_normal_repite_el_margen(self):
+        self.assertEqual(convRecientes.rango(date(2026, 11, 16), self.HOY),
+                         (date(2026, 11, 14), self.HOY, None))
+
+    def test_dias_sin_ejecutar_se_recogen(self):
+        self.assertEqual(convRecientes.rango(date(2026, 11, 11), self.HOY)[:2],
+                         (date(2026, 11, 9), self.HOY))
+
+    def test_al_menos_desde_ayer(self):
+        self.assertEqual(convRecientes.rango(self.HOY, self.HOY)[0], date(2026, 11, 15))
+        with mock.patch.object(convRecientes, 'MARGEN_DIAS', 0):
+            self.assertEqual(convRecientes.rango(self.HOY, self.HOY)[0], date(2026, 11, 16))
+
+    def test_tope_de_dias_con_aviso(self):
+        desde, hasta, aviso = convRecientes.rango(date(2026, 6, 1), self.HOY)
+        self.assertEqual(desde, self.HOY - timedelta(days=convRecientes.MAX_DIAS))
+        self.assertIn('convocatoriasFecha.py --desde 30/05/2026', aviso)
+
+    def test_base_vacia(self):
+        desde, _, aviso = convRecientes.rango(None, self.HOY)
+        self.assertEqual(desde, self.HOY - timedelta(days=convRecientes.MAX_DIAS))
+        self.assertIn('[AVISO]', aviso)
+
+    def test_desde_forzado_sin_tope(self):
+        self.assertEqual(convRecientes.rango(date(2026, 11, 16), self.HOY, date(2026, 1, 1)),
+                         (date(2026, 1, 1), self.HOY, None))
+
+    def test_parametros_y_fechas_futuras_fuera(self):
+        db = DbFalsa()
+        db.query = mock.Mock(return_value=[[date(2026, 11, 11)]])
+        with mock.patch.object(datBBDD, 'conect_database', return_value=db),              mock.patch.object(convRecientes, 'ejecutar_busqueda') as busqueda,              contextlib.redirect_stdout(io.StringIO()):
+            convRecientes.convRecientes(hoy=self.HOY)
+        sql, = db.query.call_args.args
+        self.assertIn('fecha_recepcion <= %s', sql)
+        self.assertEqual(db.query.call_args.kwargs['data'], (self.HOY,))
+        self.assertTrue(db.cerrada)
+        params = busqueda.call_args.kwargs['parametro']
+        self.assertEqual((params['fechaDesde'], params['fechaHasta']), ('09/11/2026', '17/11/2026'))
+
+    def test_desde_forzado_no_consulta_la_base(self):
+        with mock.patch.object(datBBDD, 'conect_database') as conectar,              mock.patch.object(convRecientes, 'ejecutar_busqueda') as busqueda,              contextlib.redirect_stdout(io.StringIO()):
+            convRecientes.convRecientes(desde=date(2026, 10, 1), hoy=self.HOY)
+        conectar.assert_not_called()
+        self.assertEqual(busqueda.call_args.kwargs['parametro']['fechaDesde'], '01/10/2026')
 
 
 class CargaRealTest(unittest.TestCase):

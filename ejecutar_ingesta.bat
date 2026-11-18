@@ -1,7 +1,7 @@
 @echo off
 rem =============================================================================
 rem  Proceso completo de ingesta, en orden:
-rem    1. convRecientes.py           convocatorias recibidas entre ayer y hoy
+rem    1. convRecientes.py           convocatorias desde la última guardada (-2 días) hasta hoy
 rem    2. updateConvoca.py           recalcula estado de vigencia (Abierta/Pendiente/Cerrada)
 rem    3. resolverHistorial.py       resuelve V9 (historial BDNS) pendiente
 rem    4. docker: ingesta            documentos -> documento_chunks (ingest_documentos.py)

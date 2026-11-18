@@ -132,6 +132,12 @@ hoy está DESACTIVADO (comentado) hasta el visto bueno del prompt.
   `updateConvoca.py`, `updateInfo.py`, `resolverHistorial.py`,
   `reprocesarErrores.py` — las 7 tareas (scripts con
   `if __name__ == '__main__'`).
+- `convRecientes.py` — rango desde la última `fecha_recepcion` guardada
+  (solo hasta hoy: hay filas de prueba con fechas futuras) menos
+  `MARGEN_DIAS` (2), mínimo desde ayer, tope `MAX_DIAS` (60) con aviso;
+  `--desde dd/mm/aaaa` lo fuerza. Si el robot no corre unos días, la siguiente
+  ejecución los recoge; repetir días solo cuesta el listado (modo
+  `Recientes`).
 - `keywords/db.py` — conexión PostgreSQL (psycopg2, autocommit, filas
   `DictRow` accesibles por índice y por nombre). Sustituye a `RPA.Database`
   con la misma semántica; carga `.env`.
