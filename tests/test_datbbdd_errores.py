@@ -160,7 +160,10 @@ class ConsultarConvocatoriaTest(Base):
         self.ejecucion.registrar.assert_not_called()
         self.assertEqual(self.cerrados('descartado'), ['123456'])
         self.assertEqual(self.cerrados('resuelto'), [])
-        self.assertEqual(db.sentencias, [])
+        # Solo la anotación: revisada_at sí (se pidió a BDNS), huella no.
+        (sql, filas), = db.sentencias
+        self.assertTrue(sql.startswith('UPDATE convocatorias c'))
+        self.assertEqual(filas, [('123456', None)])
 
     def test_204_descarta(self):
         self.get.return_value = respuesta(204)

@@ -1,4 +1,7 @@
+import hashlib
+import json
 import time
+from html.parser import HTMLParser
 
 import requests
 from keywords.db import Database, conectar
@@ -285,10 +288,14 @@ _SQL_UPSERT = '''
     ) VALUES %s
     ON CONFLICT (id) DO UPDATE SET
         codigo_bdns            = EXCLUDED.codigo_bdns,
+        numero_convocatoria    = EXCLUDED.numero_convocatoria,
         organo_id              = EXCLUDED.organo_id,
         descripcion            = EXCLUDED.descripcion,
+        descripcion_leng       = EXCLUDED.descripcion_leng,
         tipo_convocatoria      = EXCLUDED.tipo_convocatoria,
+        sede_electronica       = EXCLUDED.sede_electronica,
         presupuesto_total      = EXCLUDED.presupuesto_total,
+        fecha_recepcion        = EXCLUDED.fecha_recepcion,
         fecha_inicio_solicitud = EXCLUDED.fecha_inicio_solicitud,
         fecha_fin_solicitud    = EXCLUDED.fecha_fin_solicitud,
         fecha_inicio_origen    = EXCLUDED.fecha_inicio_origen,
@@ -297,11 +304,20 @@ _SQL_UPSERT = '''
         text_fin               = EXCLUDED.text_fin,
         abierto_indefinido     = EXCLUDED.abierto_indefinido,
         estado_vigencia        = EXCLUDED.estado_vigencia,
+        bases_reguladoras      = EXCLUDED.bases_reguladoras,
+        url_bases_reguladoras  = EXCLUDED.url_bases_reguladoras,
+        publica_diario_oficial = EXCLUDED.publica_diario_oficial,
+        ayuda_estado           = EXCLUDED.ayuda_estado,
+        finalidad_id           = EXCLUDED.finalidad_id,
+        reglamento_id          = EXCLUDED.reglamento_id,
         sectores_ids           = EXCLUDED.sectores_ids,
         regiones_ids           = EXCLUDED.regiones_ids,
         beneficiarios_ids      = EXCLUDED.beneficiarios_ids,
         instrumentos_ids       = EXCLUDED.instrumentos_ids,
         objetivos_ids          = EXCLUDED.objetivos_ids,
+        -- Huella de BDNS: se vacía y solo la escribe _anotar() si la convocatoria
+        -- termina completa (no escribirla aquí: ver migración 017, D2).
+        bdns_hash              = NULL,
         updated_at             = NOW()
 '''
 _PLANTILLA_UPSERT = (
@@ -325,14 +341,111 @@ _SQL_INSERTAR_DOCUMENTOS = '''
 '''
 
 
+# Anuncios (migración 017): mismo patrón que los documentos. Se borran los que
+# BDNS ya no lista (con la lista vacía, todos) y los demás se insertan o se
+# actualizan; updated_at solo se mueve si cambia algún dato.
+_SQL_BORRAR_ANUNCIOS = '''
+    DELETE FROM anuncios a
+    USING (VALUES %s) AS v (convocatoria_id, nums)
+    WHERE a.convocatoria_id = v.convocatoria_id AND a.num_anuncio <> ALL(v.nums)
+'''
+_COLUMNAS_ANUNCIO = ('titulo', 'titulo_leng', 'texto_html', 'texto', 'texto_leng', 'url', 'cve',
+                     'diario_oficial', 'fecha_publicacion')
+_SQL_INSERTAR_ANUNCIOS = (
+    'INSERT INTO anuncios (convocatoria_id, num_anuncio, ' + ', '.join(_COLUMNAS_ANUNCIO) + ')'
+    ' VALUES %s ON CONFLICT (convocatoria_id, num_anuncio) DO UPDATE SET '
+    + ', '.join(f'{c} = EXCLUDED.{c}' for c in _COLUMNAS_ANUNCIO) + ', updated_at = NOW()'
+    ' WHERE (' + ', '.join(f'anuncios.{c}' for c in _COLUMNAS_ANUNCIO) + ')'
+    ' IS DISTINCT FROM (' + ', '.join(f'EXCLUDED.{c}' for c in _COLUMNAS_ANUNCIO) + ')'
+)
+_PLANTILLA_ANUNCIO = '(%s::bigint, %s::bigint, ' + ', '.join(['%s'] * 8) + ', %s::date)'
+
+# Huellas guardadas del lote (atajo «sin cambios») y anotación final.
+_SQL_HUELLAS = "SELECT id, bdns_hash FROM convocatorias WHERE id = ANY(%s)"
+_SQL_ANOTAR = '''
+    UPDATE convocatorias c
+    SET revisada_at = NOW(), bdns_hash = COALESCE(v.hash, c.bdns_hash)
+    FROM (VALUES %s) AS v (codigo, hash)
+    WHERE c.codigo_bdns = v.codigo
+'''
+
+
+def huella_bdns(dat: dict) -> str:
+    """sha256 del detalle de BDNS sin 'advertencia' (texto legal que no es un
+    dato de la convocatoria), con las claves ordenadas: igual si BDNS no ha
+    cambiado nada, distinta si cambia cualquier campo, anuncio o documento."""
+    sin_aviso = {k: v for k, v in dat.items() if k != 'advertencia'}
+    texto = json.dumps(sin_aviso, sort_keys=True, ensure_ascii=False, separators=(',', ':'),
+                       default=str)
+    return hashlib.sha256(texto.encode('utf-8')).hexdigest()
+
+
+class _TextoPlano(HTMLParser):
+    """HTML de BDNS a texto: un salto de línea por bloque, espacios juntados y
+    entidades decodificadas (convert_charrefs). Solo biblioteca estándar."""
+    _BLOQUES = {'p', 'br', 'li', 'div', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+                'ul', 'ol', 'table', 'blockquote'}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.partes = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._BLOQUES:
+            self.partes.append('\n')
+
+    def handle_endtag(self, tag):
+        if tag in self._BLOQUES:
+            self.partes.append('\n')
+
+    def handle_data(self, data):
+        self.partes.append(data)
+
+
+def html_a_texto(html):
+    """Texto plano de un HTML de BDNS; None si viene vacío o sin texto."""
+    if not html or not str(html).strip():
+        return None
+    lector = _TextoPlano()
+    lector.feed(str(html))
+    lector.close()
+    lineas = (' '.join(linea.split()) for linea in ''.join(lector.partes).split('\n'))
+    return '\n'.join(l for l in lineas if l) or None
+
+
+def _vacio(valor):
+    """None para los campos que BDNS da vacíos."""
+    if valor is None or (isinstance(valor, str) and not valor.strip()):
+        return None
+    return valor
+
+
+def filas_anuncios(conv_id, anuncios) -> list:
+    """Filas del INSERT de anuncios de una convocatoria, una por numAnuncio
+    (sin numAnuncio no hay clave: se omite; repetido, gana el último)."""
+    filas = {}
+    for a in anuncios or ():
+        num = a.get('numAnuncio')
+        if num is None:
+            continue
+        fecha = _vacio(a.get('datPublicacion'))
+        filas[int(num)] = (
+            conv_id, int(num), _vacio(a.get('titulo')), _vacio(a.get('tituloLeng')),
+            _vacio(a.get('texto')), html_a_texto(a.get('texto')), html_a_texto(a.get('textoLeng')),
+            _vacio(a.get('url')), _vacio(a.get('cve')), _vacio(a.get('desDiarioOficial')),
+            str(fecha)[:10] if fecha else None)
+    return list(filas.values())
+
+
 class _Conv:
     """Una convocatoria canónica descargada, a lo largo de las fases."""
-    __slots__ = ('codigo', 'dat', 'fila')
+    __slots__ = ('codigo', 'dat', 'fila', 'hash')
 
     def __init__(self, codigo: str, dat: dict):
         self.codigo = codigo          # el código pedido a BDNS
         self.dat = dat
         self.fila = None              # valores del UPSERT (fase 2)
+        self.hash = huella_bdns(dat)  # huella del detalle descargado
 
     @property
     def id(self):
@@ -411,6 +524,42 @@ def _guardar_documentos(db: Database, convs) -> None:
     db.ejecutar_lote(_SQL_INSERTAR_DOCUMENTOS, insertar)
 
 
+def _guardar_anuncios(db: Database, convs) -> None:
+    """Dos sentencias para todo el lote, como los documentos."""
+    borrar, insertar = [], []
+    for c in convs:
+        filas = filas_anuncios(c.id, c.dat.get('anuncios'))
+        borrar.append((c.id, [f[1] for f in filas]))
+        insertar += filas
+    db.ejecutar_lote(_SQL_BORRAR_ANUNCIOS, borrar, template='(%s::bigint, %s::bigint[])')
+    db.ejecutar_lote(_SQL_INSERTAR_ANUNCIOS, insertar, template=_PLANTILLA_ANUNCIO)
+
+
+def _sin_cambios(db: Database, convs) -> set:
+    """ids de las convocatorias cuya huella guardada coincide con la del
+    detalle descargado. Si la consulta falla, ninguna: se procesan enteras."""
+    if not convs:
+        return set()
+    try:
+        guardadas = {f[0]: f[1] for f in db.query(_SQL_HUELLAS, data=([c.id for c in convs],)) or []}
+    except Exception as e:
+        print(f'[lote] no se pudieron leer las huellas ({e!r}): se procesa todo', flush=True)
+        return set()
+    return {c.id for c in convs if guardadas.get(c.id) is not None and guardadas[c.id] == c.hash}
+
+
+def _anotar(db: Database, pedidos, huellas, ejecucion) -> None:
+    """revisada_at de todo lo pedido a BDNS y la huella de lo que quedó
+    completo (huellas: {codigo: hash}). Una sentencia por lote. Si falla se
+    registra como 'cierre' y no cambia nada más: sin huella, la próxima vez se
+    procesan enteras."""
+    try:
+        db.ejecutar_lote(_SQL_ANOTAR, [(c, huellas.get(c)) for c in pedidos],
+                         template='(%s::text, %s::text)')
+    except Exception as e:
+        ejecucion.registrar('cierre', e, contexto={'fase': 'anotar', 'convocatorias': len(pedidos)})
+
+
 def _puntuar(db: Database, convs) -> None:
     cache = _get_cache(db)
     _scorer.guardar_lote(db, [_scorer.calcular_resultado(c.dat, cache.pesos, cache.umbrales)
@@ -472,11 +621,52 @@ def select_convocatorias_vigencia_temporal(db: Database):
     )
 
 
-def select_convocatorias_abiertas(db: Database):
+# Revisión en BDNS (updateInfo.py): grupo de cadencia de cada convocatoria.
+# 1 diario: Abierta/Pendiente. 2 semanal: Indefinida, SinDatos, y Cerradas
+# de los últimos 90 días cuyo fin calculó el robot (calculada/texto: BDNS puede
+# publicar después la fecha real y reabrirla). 3 mensual: el resto de Cerradas.
+_SQL_GRUPO = '''
+    CASE WHEN estado_vigencia IN ('Abierta', 'Pendiente') THEN 1
+         WHEN estado_vigencia IN ('Indefinida', 'SinDatos')
+           OR (estado_vigencia = 'Cerrada'
+               AND fecha_fin_origen IN ('calculada', 'texto')
+               AND fecha_fin_solicitud >= CURRENT_DATE - 90) THEN 2
+         ELSE 3 END'''
+# Las que tocan hoy. Por días, no por horas: una ejecución que un día acabe
+# más tarde no deja fuera las del día siguiente. Solo códigos de BDNS (numéricos):
+# las filas manuales y de pruebas (M000001...) no existen en BDNS, que
+# respondería 204 y las cerraría.
+_SQL_TOCA_REVISAR = f'''
+    SELECT id, codigo_bdns, estado_vigencia, revisada_at, grupo FROM (
+        SELECT id, codigo_bdns, estado_vigencia, revisada_at, {_SQL_GRUPO} AS grupo
+        FROM convocatorias WHERE codigo_bdns ~ '^[0-9]+$') g
+    WHERE revisada_at IS NULL
+       OR (grupo = 1 AND revisada_at::date <  CURRENT_DATE)
+       OR (grupo = 2 AND revisada_at::date <= CURRENT_DATE - 7)
+       OR (grupo = 3 AND revisada_at::date <= CURRENT_DATE - 30)'''
+
+
+def select_convocatorias_a_revisar(db: Database, limite: int):
+    """Las que tocan revisar hoy por su cadencia: por grupo y, dentro de cada
+    uno, la revisión más antigua primero (las nunca revisadas antes)."""
     return db.query(
-        "SELECT codigo_bdns, id FROM convocatorias "
-        "WHERE estado_vigencia IN ('Abierta', 'Pendiente', 'Indefinida')"
-    )
+        f"SELECT * FROM ({_SQL_TOCA_REVISAR}) t "
+        "ORDER BY grupo, revisada_at NULLS FIRST, id DESC LIMIT %s",
+        data=(limite,)) or []
+
+
+def contar_convocatorias_a_revisar(db: Database) -> dict:
+    """{grupo: n} de las que tocan revisar hoy, sin tope."""
+    return {f[0]: f[1] for f in db.query(
+        f"SELECT grupo, count(*) FROM ({_SQL_TOCA_REVISAR}) t GROUP BY grupo") or []}
+
+
+def select_convocatoria_por_codigo(db: Database, codigo):
+    """La convocatoria guardada con ese codigo_bdns, con su grupo, toque o no
+    por cadencia (updateInfo.py --codigo)."""
+    return db.query(
+        f"SELECT id, codigo_bdns, estado_vigencia, revisada_at, {_SQL_GRUPO} AS grupo "
+        "FROM convocatorias WHERE codigo_bdns = %s", data=(str(codigo),)) or []
 
 
 def prueba(db: Database):
@@ -537,20 +727,26 @@ def procesar_lote(codigos, db: Database, tipe, ejecucion, *, pausa=0,
     las canónicas por fases, con una sentencia por fase para todo el lote.
     Los códigos deben venir sin repetir (procesar_convocatorias lo asegura).
 
-    Fases: 0 filtro de existentes (solo 'Recientes'), 1 descarga, 2
-    preparación (fechas, órgano, catálogos), 3 UPSERT, 4 documentos, 5
-    scoring, 6 embedding, 7 cierre de errores. Si la sentencia de una fase
-    falla, esa fase se repite convocatoria a convocatoria (_fase): solo la
-    que falla queda registrada con su etapa. Las que fallan en la 2, 3 o 4
-    no se puntúan ni se embeben; un fallo de scoring no impide el embedding.
+    Fases: 0 filtro de existentes (solo 'Recientes'), 1 descarga, 1b atajo
+    «sin cambios» (huella de BDNS igual a la guardada: no se escribe nada), 2
+    preparación (fechas, órgano, catálogos), 3 UPSERT, 4 documentos, 4b
+    anuncios, 5 scoring, 6 embedding, 7 cierre de errores, 8 anotación
+    (revisada_at de todo lo pedido a BDNS y huella de lo completo). Si la
+    sentencia de una fase falla, esa fase se repite convocatoria a
+    convocatoria (_fase): solo la que falla queda registrada con su etapa.
+    Las que fallan en la 2, 3 o 4 no guardan anuncios, ni se puntúan ni se
+    embeben; un fallo de anuncios no impide el scoring ni el embedding, y un
+    fallo de scoring no impide el embedding.
 
     Devuelve {codigo: resultado}:
-    - 'ok': guardada, puntuada y con embedding (o, en 'Recientes', omitida
-      porque ya existía: no se pide ni se escribe nada);
+    - 'ok': guardada con anuncios, puntuada y con embedding; o sin cambios en
+      BDNS desde la última vez que se procesó entera; o, en 'Recientes',
+      omitida porque ya existía (no se pide ni se escribe nada);
     - 'no_canonica': tipo no canónico, no se guarda (no es un error);
     - 'no_existe': BDNS respondió 204 (no es un error);
     - 'error': otro estado HTTP, excepción en los 5 intentos, o fallo al
-      guardar, puntuar o calcular el embedding. Queda registrado.
+      guardar (con sus anuncios), puntuar o calcular el embedding. Queda
+      registrado.
 
     Cierra los errores pendientes según el resultado (ver
     keywords/registro_errores.py): 'resuelto' si todo fue bien, 'descartado'
@@ -585,10 +781,17 @@ def procesar_lote(codigos, db: Database, tipe, ejecucion, *, pausa=0,
         else:
             convs.append(_Conv(c, dat))
 
+    # 1b. Sin cambios en BDNS: no se reescribe nada (ni scoring, ni V9, ni embedding).
+    iguales = _sin_cambios(db, convs)
+    sin_cambios = [c for c in convs if c.id in iguales]
+    cambiadas = [c for c in convs if c.id not in iguales]
+    if convs:
+        print(f'[lote] sin cambios: {len(sin_cambios)} de {len(convs)}', flush=True)
+
     # 2. Preparación en Python (solo va a la base de datos para crear un
     #    órgano o un elemento de catálogo que no estaba en la caché).
     preparadas = []
-    for conv in convs:
+    for conv in cambiadas:
         try:
             conv.fila = _fila_upsert(conv.dat, db)
             preparadas.append(conv)
@@ -605,10 +808,12 @@ def procesar_lote(codigos, db: Database, tipe, ejecucion, *, pausa=0,
                       conv_id=id_upsert)
     guardadas = _fase('upsert', guardadas, lambda xs: _guardar_documentos(db, xs), ejecucion,
                       nombre='documentos', conv_id=id_upsert)
+    con_anuncios = _fase('anuncio', guardadas, lambda xs: _guardar_anuncios(db, xs), ejecucion)
     puntuadas = _fase('scoring', guardadas, lambda xs: _puntuar(db, xs), ejecucion)
     embebidas = _fase('embedding', guardadas, lambda xs: _embeber(db, xs), ejecucion)
 
-    completas = {id(c) for c in puntuadas} & {id(c) for c in embebidas}
+    completas = (({id(c) for c in con_anuncios} & {id(c) for c in puntuadas}
+                  & {id(c) for c in embebidas}) | {id(c) for c in sin_cambios})
     for conv in convs:
         resultados[conv.codigo] = 'ok' if id(conv) in completas else 'error'
 
@@ -619,6 +824,9 @@ def procesar_lote(codigos, db: Database, tipe, ejecucion, *, pausa=0,
     ejecucion.descartar_documentos_borrados([c.id for c in guardadas])
     ejecucion.cerrar_pendientes(
         [c.codigo for c in convs if resultados[c.codigo] == 'ok'], 'resuelto')
+
+    # 8. Anotación: revisada_at de todo lo pedido a BDNS; huella solo de lo completo.
+    _anotar(db, pendientes, {c.codigo: c.hash for c in convs if id(c) in completas}, ejecucion)
 
     return {c: resultados[c] for c in codigos}
 

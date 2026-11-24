@@ -5,6 +5,8 @@ la base de datos falsa. El scoring es el real (puro) y el modelo de
 embeddings es falso."""
 import contextlib
 import io
+import json
+import os
 import unittest
 from unittest import mock
 
@@ -23,10 +25,14 @@ CATALOGOS = [('sector', 'C', 3)]
 
 
 class DbFalsa:
-    def __init__(self, existentes=(), falla_upsert=()):
+    def __init__(self, existentes=(), falla_upsert=(), huellas=None, falla_anuncios=(),
+                 falla_anotar=False):
         self.sentencias = []               # (sql normalizado, data o filas)
         self.existentes = set(existentes)  # codigo_bdns ya guardados
         self.falla_upsert = set(falla_upsert)
+        self.huellas = dict(huellas or {})  # id -> bdns_hash guardado
+        self.falla_anuncios = set(falla_anuncios)
+        self.falla_anotar = falla_anotar
         self.guardadas = set()             # ids con UPSERT hecho
 
     def query(self, sql, data=None):
@@ -40,6 +46,8 @@ class DbFalsa:
             return [(c,) for c in data[0] if c in self.existentes]
         if s.startswith('SELECT 1 FROM convocatorias'):
             return [(1,)] if data[0] in self.guardadas else []
+        if s.startswith('SELECT id, bdns_hash FROM convocatorias'):
+            return [(i, h) for i, h in self.huellas.items() if i in data[0]]
         if s.startswith('UPDATE errores_procesamiento'):
             return []
         if s.startswith('SELECT'):
@@ -56,6 +64,10 @@ class DbFalsa:
             if self.falla_upsert & {f[0] for f in filas}:
                 raise ValueError('valor fuera de rango')
             self.guardadas |= {f[0] for f in filas}
+        if 'anuncios' in s.split('(')[0] and self.falla_anuncios & {f[0] for f in filas}:
+            raise ValueError('anuncio no válido')
+        if s.startswith('UPDATE convocatorias c SET revisada_at') and self.falla_anotar:
+            raise RuntimeError('conexión perdida')
         return None
 
     # ── consultas sobre lo ejecutado ──
@@ -112,6 +124,7 @@ class LotesTest(unittest.TestCase):
         datBBDD.reiniciar_cache()
         self.addCleanup(datBBDD.reiniciar_cache)
         self.estados = {}               # codigo -> status HTTP distinto de 200
+        self.extra = {}                 # codigo -> campos que se añaden al detalle
         self.pedidos = []
         self.get = mock.patch.object(datBBDD.requests, 'get', side_effect=self._get).start()
         self.modelo = ModeloFalso()
@@ -122,7 +135,7 @@ class LotesTest(unittest.TestCase):
         codigo = params['numConv']
         self.pedidos.append(codigo)
         r = mock.Mock(status_code=self.estados.get(codigo, 200))
-        r.json.return_value = detalle(codigo)
+        r.json.return_value = {**detalle(codigo), **self.extra.get(codigo, {})}
         return r
 
     def procesar(self, cods, db, tipe='Fechas', **kwargs):
@@ -152,9 +165,20 @@ class LotesTest(unittest.TestCase):
             self.procesar(codigos(n), db)
             cuentas.append(len(db.sentencias))
         self.assertEqual(cuentas[0], cuentas[1])
-        # 3 cargas de la caché + upsert + 2 documentos + scoring + embedding
-        # + descartar documentos borrados + resuelto.
-        self.assertEqual(cuentas[1], 10)
+        # 3 cargas de la caché + huellas + upsert + 2 documentos + borrar
+        # anuncios (sin anuncios no hay INSERT) + scoring + embedding
+        # + descartar documentos borrados + resuelto + anotación.
+        self.assertEqual(cuentas[1], 13)
+
+    def test_sentencias_con_anuncios_de_50_igual_que_de_5(self):
+        cuentas = []
+        for n in (5, 50):
+            datBBDD.reiniciar_cache()
+            self.extra = {c: {'anuncios': [anuncio(int(c))]} for c in codigos(n)}
+            db = DbFalsa()
+            self.procesar(codigos(n), db)
+            cuentas.append(len(db.sentencias))
+        self.assertEqual(cuentas, [14, 14])
 
     def test_falla_el_upsert_de_la_numero_10(self):
         db = DbFalsa(falla_upsert={conv_id('10')})
@@ -288,6 +312,181 @@ class LotesTest(unittest.TestCase):
                         'DELETE FROM documentos', 'WITH v (convocatoria_id'):
             fila_lote = [f for f in db_lote.lotes(prefijo)[0] if f[0] == conv_id('3')]
             self.assertEqual(fila_lote, db_solo.lotes(prefijo)[0], prefijo)
+
+
+def anuncio(num, **kw):
+    a = {'numAnuncio': num, 'titulo': f'Extracto {num}', 'tituloLeng': None,
+         'texto': f'<p>Primero.</p><p>Anuncio {num}</p>', 'textoLeng': '',
+         'url': f'http://boe/{num}', 'cve': f'BOE-B-{num}', 'desDiarioOficial': 'BOE',
+         'datPublicacion': '2026-10-10'}
+    a.update(kw)
+    return a
+
+
+class AnunciosTest(LotesTest.__base__):
+    setUp, _get, procesar = LotesTest.setUp, LotesTest._get, LotesTest.procesar
+
+    def test_un_lote_con_anuncios_dos_sentencias(self):
+        self.extra = {'1': {'anuncios': [anuncio(11), anuncio(12, textoLeng='<p>Primer.</p>')]},
+                      '2': {'anuncios': [anuncio(21, tituloLeng='', cve=None)]}}
+        db = DbFalsa()
+        resultados = self.procesar(codigos(3), db)
+        self.assertEqual(set(resultados.values()), {'ok'})
+        (borrar,) = db.lotes('DELETE FROM anuncios')
+        self.assertEqual(borrar, [(conv_id('1'), [11, 12]), (conv_id('2'), [21]), (conv_id('3'), [])])
+        (insertar,) = db.lotes('INSERT INTO anuncios')
+        self.assertEqual([(f[0], f[1]) for f in insertar],
+                         [(conv_id('1'), 11), (conv_id('1'), 12), (conv_id('2'), 21)])
+        self.assertEqual(insertar[0][2:], ('Extracto 11', None, '<p>Primero.</p><p>Anuncio 11</p>',
+                                           'Primero.\nAnuncio 11', None, 'http://boe/11',
+                                           'BOE-B-11', 'BOE', '2026-10-10'))
+        self.assertEqual(insertar[1][6], 'Primer.')              # texto_leng en texto plano
+        self.assertEqual((insertar[2][3], insertar[2][8]), (None, None))   # vacíos -> NULL
+        sql = [s for s, _ in db.sentencias if s.startswith('INSERT INTO anuncios')][0]
+        self.assertIn('ON CONFLICT (convocatoria_id, num_anuncio) DO UPDATE SET', sql)
+        self.assertIn('updated_at = NOW() WHERE (anuncios.titulo', sql)
+        self.assertIn('IS DISTINCT FROM (EXCLUDED.titulo', sql)
+
+    def test_sin_anuncios_borra_todos(self):
+        db = DbFalsa()
+        self.procesar(['1'], db)
+        self.assertEqual(db.lotes('DELETE FROM anuncios'), [[(conv_id('1'), [])]])
+        self.assertEqual(db.lotes('INSERT INTO anuncios'), [])
+        sql = [s for s, _ in db.sentencias if s.startswith('DELETE FROM anuncios')][0]
+        self.assertIn('a.num_anuncio <> ALL(v.nums)', sql)
+
+    def test_num_anuncio_repetido_o_sin_numero(self):
+        filas = datBBDD.filas_anuncios(7, [anuncio(1, titulo='a'), anuncio(1, titulo='b'),
+                                           anuncio(None)])
+        self.assertEqual([(f[1], f[2]) for f in filas], [(1, 'b')])
+
+    def test_fallan_los_anuncios_de_una(self):
+        self.extra = {c: {'anuncios': [anuncio(int(c))]} for c in codigos(10)}
+        db = DbFalsa(falla_anuncios={conv_id('4')})
+        resultados = self.procesar(codigos(10), db)
+        self.assertEqual(db.errores(), [('anuncio', '4', conv_id('4'))])
+        self.assertEqual(resultados['4'], 'error')
+        self.assertEqual(sum(r == 'ok' for r in resultados.values()), 9)
+        # sigue puntuada y con embedding
+        self.assertIn(conv_id('4'), db.ids_en('WITH v (convocatoria_id'))
+        self.assertIn(conv_id('4'), db.ids_en('UPDATE convocatorias c SET embedding'))
+        self.assertIn('[lote] fase anuncio: fallback a 10 convocatorias', self.salida)
+        self.assertNotIn('4', db.cierres('resuelto')[0])
+
+
+class HuellaYAnotacionTest(LotesTest.__base__):
+    setUp, _get, procesar = LotesTest.setUp, LotesTest._get, LotesTest.procesar
+
+    def huella(self, codigo):
+        return datBBDD.huella_bdns({**detalle(codigo), **self.extra.get(codigo, {})})
+
+    def anotacion(self, db):
+        (filas,) = db.lotes('UPDATE convocatorias c SET revisada_at')
+        return dict(filas)
+
+    def test_huella_ignora_advertencia_y_orden_de_claves(self):
+        dat = detalle('1')
+        base = datBBDD.huella_bdns(dat)
+        self.assertEqual(datBBDD.huella_bdns({**dat, 'advertencia': 'otro aviso legal'}), base)
+        self.assertEqual(datBBDD.huella_bdns(dict(reversed(list(dat.items())))), base)
+        self.assertNotEqual(datBBDD.huella_bdns({**dat, 'fechaFinSolicitud': '2026-12-01'}), base)
+        self.assertNotEqual(datBBDD.huella_bdns({**dat, 'anuncios': [anuncio(1)]}), base)
+        self.assertEqual(len(base), 64)
+
+    def test_sin_cambios_no_escribe_nada(self):
+        db = DbFalsa(huellas={conv_id('1'): self.huella('1'), conv_id('2'): self.huella('2')})
+        resultados = self.procesar(codigos(2), db)
+        self.assertEqual(resultados, {'1': 'ok', '2': 'ok'})
+        for prefijo in ('INSERT INTO convocatorias', 'INSERT INTO documentos', 'DELETE FROM documentos',
+                        'DELETE FROM anuncios', 'WITH v (convocatoria_id',
+                        'UPDATE convocatorias c SET embedding'):
+            self.assertEqual(db.lotes(prefijo), [], prefijo)
+        self.assertEqual(db.cierres('resuelto'), [['1', '2']])
+        self.assertEqual(self.anotacion(db), {'1': self.huella('1'), '2': self.huella('2')})
+        self.assertIn('[lote] sin cambios: 2 de 2', self.salida)
+
+    def test_huella_distinta_o_vacia_pasa_por_todas_las_fases(self):
+        db = DbFalsa(huellas={conv_id('1'): 'otra', conv_id('2'): None})
+        resultados = self.procesar(codigos(3), db)
+        self.assertEqual(set(resultados.values()), {'ok'})
+        self.assertEqual(sorted(db.ids_en('INSERT INTO convocatorias')), [conv_id(c) for c in codigos(3)])
+        self.assertEqual(len(db.ids_en('UPDATE convocatorias c SET embedding')), 3)
+        self.assertEqual(self.anotacion(db), {c: self.huella(c) for c in codigos(3)})
+        self.assertIn('[lote] sin cambios: 0 de 3', self.salida)
+
+    def test_upsert_vacia_la_huella(self):
+        self.assertIn('bdns_hash = NULL', _normalizar(datBBDD._SQL_UPSERT))
+
+    def test_anotacion_de_todo_lo_pedido_y_huella_solo_de_las_completas(self):
+        self.estados = {'2': 204, '3': 500}
+        self.modelo.falla_con = 'pymes 4'
+        db = DbFalsa()
+        with mock.patch.object(datBBDD, 'TIPOS_CANONICOS', ('Concurrencia competitiva - canónica',)):
+            original = self._get
+
+            def get(url, params, timeout):
+                r = original(url, params, timeout)
+                if params['numConv'] == '5':
+                    r.json.return_value = {**detalle('5'), 'tipoConvocatoria': 'Instrumental'}
+                return r
+            self.get.side_effect = get
+            resultados = self.procesar(codigos(5), db)
+        self.assertEqual(resultados, {'1': 'ok', '2': 'no_existe', '3': 'error', '4': 'error',
+                                      '5': 'no_canonica'})
+        # todas en el VALUES (revisada_at); huella solo la 1 (la 4 falló el embedding)
+        self.assertEqual(self.anotacion(db), {'1': self.huella('1'), '2': None, '3': None,
+                                              '4': None, '5': None})
+        sql = [s for s, _ in db.sentencias if s.startswith('UPDATE convocatorias c SET revisada_at')][0]
+        self.assertIn('bdns_hash = COALESCE(v.hash, c.bdns_hash)', sql)
+        self.assertIn('WHERE c.codigo_bdns = v.codigo', sql)
+
+    def test_recientes_no_anota_las_existentes(self):
+        db = DbFalsa(existentes=['1'])
+        self.procesar(codigos(2), db, tipe='Recientes')
+        self.assertEqual(list(self.anotacion(db)), ['2'])
+
+    def test_fallo_de_la_anotacion_no_cambia_resultados(self):
+        db = DbFalsa(falla_anotar=True)
+        resultados = self.procesar(codigos(3), db)
+        self.assertEqual(set(resultados.values()), {'ok'})
+        self.assertEqual(db.errores(), [('cierre', None, None)])
+
+
+class UpsertCompletoTest(unittest.TestCase):
+    def test_actualiza_todas_las_columnas_de_bdns(self):
+        sql = _normalizar(datBBDD._SQL_UPSERT)
+        set_ = sql.split('DO UPDATE SET', 1)[1]
+        actualizadas = {t.split('=')[0].strip() for t in set_.split(',')}
+        columnas = [c.strip() for c in sql.split('(', 1)[1].split(')', 1)[0].split(',')]
+        for c in columnas:
+            if c not in ('id', 'procesada', 'fuente'):
+                self.assertIn(c, actualizadas)
+        for c in ('id', 'fuente', 'procesada', 'created_at'):
+            self.assertNotIn(c, actualizadas)
+        for c in ('titulo', 'resumen', 'resumen_huella', 'objetivo', 'objetivo_origen'):
+            self.assertNotIn(c, actualizadas)          # las escribe el LLM, una vez
+
+
+class TextoPlanoTest(unittest.TestCase):
+    def test_anuncio_222621(self):
+        ruta = os.path.join(os.path.dirname(__file__), 'datos', 'anuncio_222621.json')
+        with open(ruta, encoding='utf-8') as f:
+            a = json.load(f)
+        texto = datBBDD.html_a_texto(a['texto'])
+        self.assertTrue(texto.startswith('Primero. Beneficiarios.\n1. Podrán ser beneficiarias'))
+        self.assertNotIn('<p>', texto)
+        self.assertEqual(texto.count('\n'), 3)                 # cuatro párrafos
+        (fila,) = datBBDD.filas_anuncios(934425, [a])
+        self.assertEqual((fila[1], fila[8], fila[10]), (222621, 'BOE-B-2026-33136', '2026-10-10'))
+
+    def test_entidades_y_espacios(self):
+        self.assertEqual(datBBDD.html_a_texto('<p>Ayuda&nbsp;de  &aacute;mbito</p><br>&lt;10%&gt;'
+                                              '<ul><li>uno</li><li>dos</li></ul>'),
+                         'Ayuda de ámbito\n<10%>\nuno\ndos')
+
+    def test_vacios(self):
+        for valor in (None, '', '   ', '<p> </p>'):
+            self.assertIsNone(datBBDD.html_a_texto(valor))
 
 
 class FaseTest(unittest.TestCase):

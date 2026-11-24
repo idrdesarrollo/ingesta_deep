@@ -47,7 +47,7 @@ necesita **Ollama encendido** en `OLLAMA_URL` (por defecto
 sí se aplican; el LLM lo intenta al día siguiente).
 - Pasadas: `reglas` (solo fragmentos con su título dentro), `llm` (el resto,
   con el título vigente heredado de los fragmentos anteriores) y `diaria`
-  (las dos seguidas; es el paso 6/8 de `ejecutar_ingesta.bat`). Lotes de 500
+  (las dos seguidas; es el paso 7/9 de `ejecutar_ingesta.bat`). Lotes de 500
   por id con commit por lote: reanudable. `--ensayo CSV` no escribe en la
   base (sesión de solo lectura) y deja además 50 filas para leer a mano.
 - `bloque_version` (`titulo-1`, `llm-<prompt>-<modelo>`): un fragmento con
@@ -72,23 +72,27 @@ sí se aplican; el LLM lo intenta al día siguiente).
 2026-11-17: dejar de ejecutar modelos en local). `LLM_PROVEEDOR=simulado` no
 vale aquí (código 2): escribiría textos falsos que no se regeneran. Cada
 ejecución tiene coste (el log da tokens y $; ~0,0012 $ por convocatoria con
-`deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 7/8 de
+`deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 8/9 de
 `ejecutar_ingesta.bat`, después de `clasificarBloques` (usa sus bloques);
 activado el 2026-11-17 con el visto bueno del usuario.
 - Sin `max_tokens` en la petición: el modelo razona y el tope se gastaba en el
   razonamiento (respuesta sin contenido, `finish_reason='length'`).
 - Objetivo (migraciones 015 y 016, misma llamada): siempre se pone.
   `objetivo_origen='bases'` si el modelo cita algún fragmento (numerados
-  [F1]..., `resumen.seleccion()`; `objetivo_fuentes` = sus ids de
-  `documento_chunks`); si no hay bases o no lo dicen, `'bdns'` (del título
+  [F1]..., `resumen.seleccion()`; sus ids de `documento_chunks` van a la tabla
+  `objetivo_fuentes` (migración 017, con FK a `documento_chunks` y `orden`;
+  antes era un array en `convocatorias`: si se reprocesa un documento, sus
+  citas se borran solas y la convocatoria vuelve a la pasada del objetivo);
+  si no hay bases o no lo dicen, `'bdns'` (del título
   oficial y la finalidad, sin fuentes). Decisión del usuario 2026-11-17: antes
   quedaba NULL sin bases. Un `'bdns'` con fragmentos dados es incompleto
   (`resumen.objetivo_incompleto()`) y se registra error etapa `'objetivo'`.
   Pasada del objetivo (va ANTES que la de nuevas): rehace SOLO el objetivo de
-  las ya resumidas sin objetivo, o con `'bdns'` que ahora tienen fragmentos;
-  nunca cambia un `'bdns'` por otro, ni el título ni el resumen. Tope de 3
-  errores `'objetivo'` pendientes; `Ejecucion.resolver_objetivos()` los
-  cierra. `--limite` cuenta las dos pasadas. El CSV de `--ensayo` trae
+  las ya resumidas sin objetivo, con `'bdns'` que ahora tienen fragmentos, o
+  con `'bases'` que se quedaron sin citas en `objetivo_fuentes`; nunca cambia
+  un `'bdns'` por otro, ni el título ni el resumen. Tope de 3 errores
+  `'objetivo'` pendientes; `Ejecucion.resolver_objetivos()` los cierra.
+  `--limite` cuenta las tres pasadas (cambios, objetivo y nuevas). El CSV de `--ensayo` trae
   `modo`, `objetivo_origen` y `texto_citado` para revisar las citas.
 - Plazo en la entrada: una fecha con origen `calculada` no se pasa como
   fecha, sino el texto original del plazo (el modelo la escribiría como exacta).
@@ -100,9 +104,19 @@ activado el 2026-11-17 con el visto bueno del usuario.
   con `created_at`. En el `.bat`, `RESUMEN_DESDE` es el día anterior al
   despliegue y no se cambia nunca. Las anteriores no se resumen (no hay
   relleno, a propósito).
-- Una sola vez: el UPDATE exige `titulo IS NULL`. No se regenera aunque
-  cambie la convocatoria, el prompt o el modelo; `resumen_version` solo
-  sirve para saber con qué se generó.
+- Huella de los datos clave (migración 017): `resumen_huella` es el md5 de
+  presupuesto, descripción, fechas y textos del plazo y beneficiarios, tal y
+  como estaban al resumir. La expresión `resumen.SQL_HUELLA` vive SOLO en
+  `keywords/resumen.py` (la usan las consultas de `resumirConvocatorias.py` y
+  `Ejecucion.resolver_resumenes()`, que la recibe como argumento). Orden de
+  la ejecución: siembra (pone la huella a las resumidas que no la tienen, sin
+  LLM y sin coste; no en `--ensayo`), pasada de **cambios** (rehace título,
+  resumen y objetivo de las resumidas cuya huella ya no coincide: la revisión
+  en BDNS les cambió un dato clave; etapa `'resumen'`, mismo tope de 3),
+  objetivo y nuevas. Fuera de esos datos no se regenera nada, tampoco porque
+  cambie el prompt o el modelo; `resumen_version` solo sirve para saber con
+  qué se generó. El UPDATE de nuevas exige `titulo IS NULL` y el de cambios
+  `titulo IS NOT NULL`.
 - Espera a los documentos: una convocatoria `Abierta` se resume cuando todos
   sus documentos tienen fragmentos (o un error `documento`) y ningún
   fragmento suyo está sin bloque, o pasados `resumen.ESPERA_DIAS` (2) desde
@@ -142,11 +156,41 @@ activado el 2026-11-17 con el visto bueno del usuario.
   `DictRow` accesibles por índice y por nombre). Sustituye a `RPA.Database`
   con la misma semántica; carga `.env`.
 - `keywords/listar_convocatorias.py` — cliente de la API del BDNS.
+- `updateInfo.py` — revisión en BDNS de las ya guardadas, por cadencia según
+  `estado_vigencia` y `revisada_at` (migración 017; `datBBDD._SQL_GRUPO`):
+  grupo 1 a diario (`Abierta`, `Pendiente`); grupo 2 cada 7 días
+  (`Indefinida`, `SinDatos`, y `Cerrada` con fin en los últimos 90 días y
+  `fecha_fin_origen` `calculada`/`texto`: el fin lo calculó el robot y BDNS
+  puede publicar después el real); grupo 3 cada 30 días (el resto de
+  `Cerrada`). Las nunca revisadas tocan siempre; por días, no por horas.
+  Prioridad con el tope: grupo y revisión más antigua. Solo códigos
+  numéricos (las filas manuales y de pruebas `M0000xx` no existen en BDNS:
+  un 204 las cerraría). `--limite` (2000), `--codigo` (toque o no),
+  `--dry-run` (solo SELECT). Modo `UPDATE` de `procesar_convocatorias`, 0,5 s
+  entre peticiones; marca `Cerrada` solo con `no_existe`/`no_canonica`.
 - `keywords/datBBDD.py` — carga por lotes. `procesar_convocatorias()` es el
   punto central: parte en lotes de 50 (`procesar_lote()`), descarga de una en
-  una y guarda por fases (UPSERT → documentos → `scorer.guardar_lote()` →
-  `embedder.guardar_lote()` → cierre de errores), una sentencia por fase y
-  lote (`Database.ejecutar_lote`). No romper ese orden. Si una fase falla,
+  una y guarda por fases (atajo «sin cambios» → UPSERT → documentos →
+  anuncios → `scorer.guardar_lote()` → `embedder.guardar_lote()` → cierre de
+  errores → anotación), una sentencia por fase y lote
+  (`Database.ejecutar_lote`). No romper ese orden.
+  Huella (migración 017): `bdns_hash` = sha256 del detalle de BDNS sin
+  `advertencia` (`huella_bdns()`). Si la guardada coincide con la
+  descargada, la convocatoria no pasa por ninguna fase (ni scoring nuevo, ni
+  V9, ni embedding) y cuenta como `ok` (`[lote] sin cambios: N de M`). El
+  UPSERT la vacía y la anotación final (`_anotar()`, una sentencia por lote)
+  la escribe solo si la convocatoria acabó completa (UPSERT, anuncios,
+  scoring y embedding); también pone `revisada_at` a todo lo pedido a BDNS,
+  con cualquier resultado. Para forzar que una convocatoria se reprocese
+  entera: `UPDATE convocatorias SET bdns_hash = NULL WHERE codigo_bdns =
+  '...'` (lo ejecuta el usuario).
+  Anuncios (tabla `anuncios`, PK `(convocatoria_id, num_anuncio)`, FTS en
+  español): los publicados en diarios oficiales que trae el detalle. Se
+  guardan los que lista BDNS y se borran los que ya no (como los
+  documentos), con el HTML original (`texto_html`) y en texto plano
+  (`html_a_texto()`, `html.parser` de la biblioteca estándar). Un fallo es
+  etapa `anuncio` (reprocesable): no impide scoring ni embedding, pero la
+  convocatoria queda en `error` y sin huella. Si una fase falla,
   `_fase` la repite convocatoria a convocatoria. `consultar_convotaria()` es
   un lote de 1.
   Caché por ejecución (`_Cache`, a nivel de módulo): órganos, `catalogo_items`
@@ -200,11 +244,17 @@ activado el 2026-11-17 con el visto bueno del usuario.
   resumen.
 - `resumirConvocatorias.py` — título y resumen de las convocatorias nuevas
   (ver "Título y resumen de convocatorias").
-- `ejecutar_ingesta.bat` — proceso completo en orden (convRecientes,
-  reprocesarErrores, updateConvoca, resolverHistorial, ingesta docker,
-  clasificarBloques, resumirConvocatorias, estandarización).
-  `reprocesarErrores` va justo después de la carga para que lo reprocesado
-  pase por los pasos siguientes (`LIMITE_REPROCESO`, 200).
+- `ejecutar_ingesta.bat` — proceso completo en 9 pasos, en orden:
+  convRecientes, reprocesarErrores, updateInfo, updateConvoca,
+  resolverHistorial, ingesta docker, clasificarBloques, resumirConvocatorias,
+  estandarización. `reprocesarErrores` y `updateInfo` van justo después de la
+  carga para que lo reprocesado y lo revisado pase por los pasos siguientes
+  (`LIMITE_REPROCESO`, 200; `LIMITE_REVISION`, 2000); `updateInfo` antes de
+  `updateConvoca` para que las fechas nuevas entren en el recálculo de
+  vigencia.
+- `backup_oceano_azul.bat` — `pg_dump -Fc` de la base de `.env` con el
+  contenedor docker `mi-postgres` (lo verifica con `pg_restore -l`), en
+  `backups/` (ignorado por git).
 - `variables/variables_.py` — catálogos.
 - `scripts/backfill_embeddings.py` — backfill masivo. Se ejecuta FUERA del
   entorno del robot (necesita torch con CUDA).
@@ -271,7 +321,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011, 012, 013, 014, 015 y 016, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012, 013, 014, 015, 016 y 017, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con
@@ -298,9 +348,18 @@ y la fragilidad de matching que esto resolvió.
 - No copiar el prompt, el esquema JSON ni el catálogo de bloques fuera de
   `keywords/bloques.py`: la ingesta, la tarea diaria y el relleno deben
   clasificar igual y compartir `bloque_version`.
-- No añadir `titulo`, `resumen`, `resumen_version`, `objetivo`, `objetivo_fuentes` ni `objetivo_origen` al INSERT/UPSERT de
-  `datBBDD.py`: la ingesta reescribiría a diario lo que el LLM generó una
-  sola vez. Y el prompt del resumen vive solo en `keywords/resumen.py`.
+- No añadir `titulo`, `resumen`, `resumen_version`, `resumen_huella`,
+  `objetivo` ni `objetivo_origen` al INSERT/UPSERT de `datBBDD.py`: la
+  ingesta reescribiría a diario lo que generó el LLM. `objetivo_fuentes` ya no
+  es una columna: es una tabla que solo escribe `resumirConvocatorias.py`. El
+  prompt del resumen y la expresión `SQL_HUELLA` viven solo en
+  `keywords/resumen.py`.
+- No escribir `bdns_hash` en el UPSERT ni antes de que acaben todas las
+  fases: el UPSERT la pone a NULL y solo `_anotar()` la escribe, para las
+  completas. Con la huella escrita antes, un fallo de anuncios, scoring o
+  embedding dejaría la convocatoria «sin cambios» para siempre y nunca se
+  rehará. `revisada_at` sí se anota siempre (los fallos los reintenta
+  `reprocesarErrores.py`, no la cadencia).
 - Los fragmentos anteriores al arreglo de `trocear()` tienen desfase: su
   `seccion` suele ser el título que abre el fragmento SIGUIENTE. Por eso las
   reglas exigen el título dentro del texto.

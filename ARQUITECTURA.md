@@ -524,7 +524,7 @@ cola. Los umbrales sí son los activos: no hay `umbrales_snapshot` en el esquema
 | Traer convocatorias recientes | `convRecientes.py` | Ventana D-1; **solo inserta si no existe** | Media |
 | Traer convocatorias por fecha | `convocatoriasFecha.py` | Rango `--desde` / `--hasta` por argumentos | Media |
 | Actualizar convocatorias | `updateConvoca.py` | Cierra las abiertas con `fecha_fin` vencida | Ninguna |
-| Actualizar información | `updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS | Media |
+| Revisar en BDNS | `updateInfo.py` | Cadencia por estado y `revisada_at` (diario / 7 / 30 días), tope `--limite 2000`, huella `bdns_hash` para no reescribir lo que no cambió | Controlada (0,5 s entre convocatorias) |
 | Resolver historial V9 | `resolverHistorial.py` | Lotes de 200, throttling 0,5 s, tope 5 intentos | Controlada |
 | Reprocesar errores | `reprocesarErrores.py` | Vuelve a pedir a BDNS las convocatorias con errores pendientes (`--limite 200`, `--max-intentos 3`, `--codigo`, `--dry-run`) | Controlada (0,5 s entre convocatorias) |
 | Ingesta de documentos | `ingest_documentos.py` (docker) | Documentos de abiertas → `documento_chunks`; registra cada documento que falla | Descarga de PDFs |
@@ -567,7 +567,7 @@ no depende de la sentencia que falló.
 
 | Etapa | Productor | Ciclo |
 |---|---|---|
-| `descarga`, `upsert`, `scoring`, `embedding` | `datBBDD` (cargas, `updateInfo`, reproceso) | Reprocesables por convocatoria: los cierra la siguiente tarea que la procese |
+| `descarga`, `upsert`, `anuncio`, `scoring`, `embedding` | `datBBDD` (cargas, `updateInfo`, reproceso) | Reprocesables por convocatoria: los cierra la siguiente tarea que la procese |
 | `documento` | `ingest_documentos.py` | Ciclo propio (abajo): re-guardar la convocatoria no arregla un PDF |
 | `listado` | `listar_convocatorias` | No reprocesable: el reproceso lista sus parámetros para relanzar `convocatoriasFecha.py` |
 | `cierre` | `updateConvoca.py`, `updateInfo.py` | No reprocesable |

@@ -12,17 +12,19 @@ el error original y el fallo se escriben por stderr y la tarea sigue.
 independiente de la sentencia que falló y no lo deshace un rollback ajeno.
 
 Etapas (ver migrations/010_errores_procesamiento.sql):
-- reprocesables por convocatoria: descarga, upsert, scoring, embedding.
-  Las cierra cualquier tarea que vuelva a procesar la convocatoria.
+- reprocesables por convocatoria: descarga, upsert, anuncio, scoring,
+  embedding. Las cierra cualquier tarea que vuelva a procesar la convocatoria.
+  anuncio: fallo al guardar los anuncios de BDNS (migración 017).
 - documento: fallo de un PDF. Lo cierra la ingesta de documentos al
   procesarlo, o el borrado del documento (pasa a 'descartado').
 - bloque: fallo al clasificar un fragmento con el LLM (clasificarBloques.py;
   contexto.chunk_id). Lo cierra la pasada que lo clasifica, o el borrado del
   fragmento (pasa a 'descartado'). Necesita la migración 012.
-- resumen: fallo al generar el título y el resumen de una convocatoria con el
-  LLM (resumirConvocatorias.py). Lo cierra la ejecución que la resume.
-  Necesita la migración 013.
-- no reprocesables: listado, cierre, historial_v9, bloque, resumen.
+- resumen: fallo al generar (o rehacer) el título y el resumen de una
+  convocatoria con el LLM (resumirConvocatorias.py). Lo cierra la ejecución
+  que la deja resumida con la huella al día. Necesita la migración 013.
+- objetivo: fallo al completar el objetivo (migración 016).
+- no reprocesables: listado, cierre, historial_v9, bloque, resumen, objetivo.
 
 Solo depende de la biblioteca estándar y de keywords/db.py: la imagen docker
 de la ingesta de documentos también lo copia.
@@ -37,7 +39,7 @@ import uuid
 # reprocesarErrores.py: un solo tope que mantener.
 MAX_INTENTOS_DOCUMENTO = 3
 
-ETAPAS_REPROCESABLES = ('descarga', 'upsert', 'scoring', 'embedding')
+ETAPAS_REPROCESABLES = ('descarga', 'upsert', 'anuncio', 'scoring', 'embedding')
 
 _MAX_CARACTERES = 8000
 

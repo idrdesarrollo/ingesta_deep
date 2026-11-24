@@ -116,7 +116,7 @@ class CerrarTest(unittest.TestCase):
         self.assertIn('e.codigo_bdns = ANY(%s)', sql)
         estado, ejecucion_id, codigos, etapas = data
         self.assertEqual((estado, ejecucion_id, codigos), ('resuelto', ej.id, ['123456', '777']))
-        self.assertEqual(sorted(etapas), ['descarga', 'embedding', 'scoring', 'upsert'])
+        self.assertEqual(sorted(etapas), ['anuncio', 'descarga', 'embedding', 'scoring', 'upsert'])
         for etapa in ('documento', 'listado', 'cierre', 'historial_v9'):
             self.assertNotIn(etapa, etapas)
 

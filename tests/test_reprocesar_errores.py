@@ -59,7 +59,7 @@ class SeleccionTest(unittest.TestCase):
         self.assertIn("estado = 'pendiente'", sql)
         self.assertIn('ORDER BY primer_error', sql)
         self.assertEqual(sorted(rp.parametros_seleccion()['etapas']),
-                         ['descarga', 'embedding', 'scoring', 'upsert'])
+                         ['anuncio', 'descarga', 'embedding', 'scoring', 'upsert'])
 
     def test_documentos_por_debajo_del_tope_si_agotados_no(self):
         sql = rp._SQL_SELECCION

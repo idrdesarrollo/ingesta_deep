@@ -171,7 +171,7 @@ Cada tarea es un script independiente; se lanza desde la raíz del proyecto:
 | Traer convocatorias por fecha | `python convocatoriasFecha.py --desde 01/09/2026 --hasta 15/09/2026` | Rango concreto (`dd/mm/aaaa`) |
 | Traer convocatorias recientes | `python convRecientes.py` | **Ejecución diaria** (D-1; solo pide a BDNS y guarda las que no están ya en la base) |
 | Actualizar convocatorias | `python updateConvoca.py` | Recalcula el estado de las abiertas y pendientes por sus fechas: abre las pendientes que empiezan y cierra las vencidas (sin red) |
-| Actualizar información | `python updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS |
+| Revisar en BDNS | `python updateInfo.py [--dry-run] [--codigo C] [--limite N]` | Vuelve a pedir a BDNS las guardadas por cadencia: abiertas/pendientes a diario, indefinidas/sin datos y cerradas recientes con fin calculado cada 7 días, el resto cada 30; guarda los anuncios y no reescribe las que no cambiaron (huella) |
 | Resolver historial V9 | `python resolverHistorial.py` | Calcula V9 por lotes (horario propio) |
 | Reprocesar errores | `python reprocesarErrores.py [--dry-run] [--codigo C] [--limite N] [--max-intentos N]` | Vuelve a pedir a BDNS las convocatorias con errores pendientes (ver [Errores y reproceso](#errores-y-reproceso)) |
 | Estandarizar convocatorias | `python estandarizarConvocatorias.py --codigo 931851 --prueba` | **Manual**: ficha JSON con LLM de una convocatoria |
@@ -246,6 +246,7 @@ por `stderr` y la tarea sigue. Cada tarea termina imprimiendo su
 |---|---|---|
 | `descarga` | Detalle de BDNS: estado HTTP ≠ 200/204 o sin red en los 5 intentos | Sí |
 | `upsert` | Fechas, órgano, catálogos, UPSERT o documentos | Sí |
+| `anuncio` | Anuncios de diarios oficiales del detalle (el UPSERT ya está guardado) | Sí |
 | `scoring`, `embedding` | `scorer` / `embedder` (el UPSERT ya está guardado) | Sí |
 | `documento` | `ingest_documentos.py`: descarga, extracción/OCR o sin texto | Lo reintenta la ingesta (tope 3) |
 | `listado` | Página de `/convocatorias/busqueda` | No: relanzar `convocatoriasFecha.py` |

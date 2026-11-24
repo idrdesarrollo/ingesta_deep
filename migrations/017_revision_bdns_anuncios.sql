@@ -24,8 +24,8 @@
 --      columna y chk_conv_objetivo se rehace sin la parte de las fuentes (un
 --      CHECK no puede mirar otra tabla).
 --
--- Ejecutar: psql -U postgres -d oceano_azul -f migrations/017_revision_bdns_anuncios.sql
--- Antes:    backup -> pg_dump -U postgres oceano_azul > backup_pre_017.sql
+-- Ejecutar: psql -h <DB_HOST> -p <DB_PORT> -U <DB_USER> -d <DB_NAME> -f migrations/017_revision_bdns_anuncios.sql (valores de .env)
+-- Antes:    backup -> backup_oceano_azul.bat (pg_dump de la base de .env)
 -- Orden:    a la vez que el código nuevo, sin que corra ejecutar_ingesta.bat
 --           entre medias: sin las columnas nuevas falla el UPSERT nuevo, y sin
 --           la columna objetivo_fuentes falla el resumirConvocatorias.py

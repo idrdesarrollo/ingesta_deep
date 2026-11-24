@@ -23,40 +23,40 @@
 
 ## 2. Etapa `anuncio` en el registro de errores
 
-- [ ] 2.1 Añadir `anuncio` a `ETAPAS_REPROCESABLES` en `keywords/registro_errores.py` y a su docstring. Verificar con un test nuevo en `tests/test_registro_errores.py`: `cerrar_pendientes(..., 'resuelto')` incluye `anuncio` en las etapas que cierra, y `tests/test_reprocesar_errores.py` sigue pasando.
+- [x] 2.1 Añadir `anuncio` a `ETAPAS_REPROCESABLES` en `keywords/registro_errores.py` y a su docstring. Verificar con un test nuevo en `tests/test_registro_errores.py`: `cerrar_pendientes(..., 'resuelto')` incluye `anuncio` en las etapas que cierra, y `tests/test_reprocesar_errores.py` sigue pasando.
 
 ## 3. Carga: UPSERT completo, anuncios y huella (`keywords/datBBDD.py`)
 
-- [ ] 3.1 UPSERT completo según D5: los 10 campos más `bdns_hash = NULL`. Verificar con un test en `tests/test_datbbdd_lotes.py` que comprueba que el `DO UPDATE SET` contiene cada columna de la lista y no contiene `id`, `fuente`, `procesada` ni `created_at`.
-- [ ] 3.2 Pasar el HTML de los anuncios a texto plano con `html.parser` (D6). Verificar con un test:
+- [x] 3.1 UPSERT completo según D5: los 10 campos más `bdns_hash = NULL`. Verificar con un test en `tests/test_datbbdd_lotes.py` que comprueba que el `DO UPDATE SET` contiene cada columna de la lista y no contiene `id`, `fuente`, `procesada` ni `created_at`.
+- [x] 3.2 Pasar el HTML de los anuncios a texto plano con `html.parser` (D6). Verificar con un test:
   - el `texto` del anuncio 222621, guardado como fixture recortada en `tests/`, empieza por «Primero. Beneficiarios.» con un salto de línea entre párrafos;
   - las entidades se decodifican;
   - `None` y `''` dan `None`.
-- [ ] 3.3 Añadir la fase `_guardar_anuncios`: DELETE de los que BDNS ya no lista, y luego INSERT … ON CONFLICT DO UPDATE … WHERE IS DISTINCT FROM. Va después de documentos, con `_fase('anuncio', …)`; las completas son `puntuadas ∩ embebidas ∩ con_anuncios`. Verificar con tests en `tests/test_datbbdd_lotes.py`:
+- [x] 3.3 Añadir la fase `_guardar_anuncios`: DELETE de los que BDNS ya no lista, y luego INSERT … ON CONFLICT DO UPDATE … WHERE IS DISTINCT FROM. Va después de documentos, con `_fase('anuncio', …)`; las completas son `puntuadas ∩ embebidas ∩ con_anuncios`. Verificar con tests en `tests/test_datbbdd_lotes.py`:
   - un lote con anuncios produce las 2 sentencias con los valores esperados;
   - una lista vacía borra todos;
   - si fallan los anuncios de una convocatoria, se registra un error `anuncio` solo para ella y ella queda puntuada y con embedding con resultado `error`;
   - el número de sentencias de un lote de 50 es igual al de uno de 5.
-- [ ] 3.4 Calcular la huella (D1) y añadir el atajo «sin cambios» (D3): un SELECT de las huellas del lote; las iguales salen de las fases 2 a 6 con resultado `ok` y sus errores reprocesables se cierran como `resuelto`; al final, `[lote] sin cambios: N de M`. Verificar con tests:
+- [x] 3.4 Calcular la huella (D1) y añadir el atajo «sin cambios» (D3): un SELECT de las huellas del lote; las iguales salen de las fases 2 a 6 con resultado `ok` y sus errores reprocesables se cierran como `resuelto`; al final, `[lote] sin cambios: N de M`. Verificar con tests:
   - la huella no cambia si solo cambia `advertencia` ni con otro orden de claves;
   - una convocatoria con la huella igual no ejecuta UPSERT, documentos, anuncios, scoring ni embedding;
   - una con la huella distinta o vacía pasa por todas las fases.
-- [ ] 3.5 Añadir la anotación final por lote (D4): `revisada_at` para todas las pedidas a BDNS y la huella solo para las completas y las sin cambios; un fallo se registra como `cierre` sin cambiar resultados. Verificar con tests:
+- [x] 3.5 Añadir la anotación final por lote (D4): `revisada_at` para todas las pedidas a BDNS y la huella solo para las completas y las sin cambios; un fallo se registra como `cierre` sin cambiar resultados. Verificar con tests:
   - `ok`, `no_existe`, `no_canonica` y `error` aparecen en el VALUES;
   - la huella va solo en las completas;
   - si falla el embedding, la huella va NULL;
   - un fallo del UPDATE no cambia el dict de resultados.
-- [ ] 3.6 Pasar la suite completa: `.venv\Scripts\python.exe -m unittest discover tests`. Lo que se espera: todos en verde, incluidos los existentes de `test_datbbdd_lotes`, `test_datbbdd_errores`, `test_tareas_carga` y `test_reprocesar_errores`; ajustar los que cuenten sentencias por lote.
+- [x] 3.6 Pasar la suite completa: `.venv\Scripts\python.exe -m unittest discover tests`. Lo que se espera: todos en verde, incluidos los existentes de `test_datbbdd_lotes`, `test_datbbdd_errores`, `test_tareas_carga` y `test_reprocesar_errores`; ajustar los que cuenten sentencias por lote.
 
 ## 4. Tarea de revisión (`updateInfo.py`)
 
-- [ ] 4.1 Añadir `datBBDD.select_convocatorias_a_revisar(db, limite)` con la consulta de D7 (grupo con `fecha_fin_origen`, cadencia por días, orden y LIMIT). Verificar con un test que comprueba los filtros del SQL generado y los parámetros. Además, con el visto bueno del usuario, ejecutarlo en sesión de solo lectura contra la base: los recuentos por grupo cuadran con un recuento por estado y `fecha_fin_origen` hecho en ese momento (el 2026-11-24 eran 994, 2.098 y 5.264).
-- [ ] 4.2 Reescribir `updateInfo.py` con `argparse` (`--limite`, 2.000 por defecto; `--codigo`; `--dry-run`), `pausa=0.5` y el cierre por `no_existe`/`no_canonica`; imprimir un resumen por grupo y por resultado. Verificar actualizando `tests/test_update_info.py`:
+- [x] 4.1 Añadir `datBBDD.select_convocatorias_a_revisar(db, limite)` con la consulta de D7 (grupo con `fecha_fin_origen`, cadencia por días, orden y LIMIT). Verificar con un test que comprueba los filtros del SQL generado y los parámetros. Además, con el visto bueno del usuario, ejecutarlo en sesión de solo lectura contra la base: los recuentos por grupo cuadran con un recuento por estado y `fecha_fin_origen` hecho en ese momento (el 2026-11-24 eran 994, 2.098 y 5.264).
+- [x] 4.2 Reescribir `updateInfo.py` con `argparse` (`--limite`, 2.000 por defecto; `--codigo`; `--dry-run`), `pausa=0.5` y el cierre por `no_existe`/`no_canonica`; imprimir un resumen por grupo y por resultado. Verificar actualizando `tests/test_update_info.py`:
   - `--dry-run` no llama a `procesar_convocatorias` ni escribe;
   - `--codigo` no consulta la cadencia;
   - se pasa `pausa=0.5`;
   - siguen pasando los casos de cierre y de error que no cierra.
-- [ ] 4.3 Añadir el paso 3/9 `updateInfo.py --limite %LIMITE_REVISION%` a `ejecutar_ingesta.bat`, renumerar los pasos (cabecera incluida) y añadir la variable con su comentario. Verificar leyendo el `.bat`: orden `convRecientes`, `reprocesarErrores`, `updateInfo`, `updateConvoca`, `resolverHistorial`, docker, `clasificarBloques`, `resumirConvocatorias`, estandarización, y el `|| goto :fallo` del paso nuevo.
+- [x] 4.3 Añadir el paso 3/9 `updateInfo.py --limite %LIMITE_REVISION%` a `ejecutar_ingesta.bat`, renumerar los pasos (cabecera incluida) y añadir la variable con su comentario. Verificar leyendo el `.bat`: orden `convRecientes`, `reprocesarErrores`, `updateInfo`, `updateConvoca`, `resolverHistorial`, docker, `clasificarBloques`, `resumirConvocatorias`, estandarización, y el `|| goto :fallo` del paso nuevo.
 
 ## 5. Resumen al día y fuentes del objetivo (`keywords/resumen.py`, `resumirConvocatorias.py`)
 
@@ -75,7 +75,7 @@
 
 ## 6. Documentación
 
-- [ ] 6.1 Actualizar `CLAUDE.md`:
+- [x] 6.1 Actualizar `CLAUDE.md`:
   - la tarea de revisión: cadencia (con el origen del fin en el grupo 2), tope y lugar en el `.bat`, y el orden de los 9 pasos en la entrada de `ejecutar_ingesta.bat`;
   - la huella: qué significa, que el UPSERT la vacía y cómo forzar un reprocesado con `UPDATE convocatorias SET bdns_hash = NULL`;
   - la tabla `anuncios`;
@@ -88,7 +88,7 @@
 
 ## 7. Integración (con aprobación del usuario en cada paso)
 
-- [ ] 7.1 Con la migración ya aplicada por el usuario, ejecutar `python updateInfo.py --dry-run` y revisar el recuento por grupo. No escribe nada.
+- [x] 7.1 Con la migración ya aplicada por el usuario, ejecutar `python updateInfo.py --dry-run` y revisar el recuento por grupo. No escribe nada.
 - [ ] 7.2 Pedir confirmación y lanzar el ensayo `python updateInfo.py --limite 50`. Comprobar, con un SELECT de solo lectura:
   - que hay filas en `anuncios` (la convocatoria 934425 si entra, o la que se pase con `--codigo 934425`);
   - que las 50 tienen `bdns_hash` y `revisada_at`.
