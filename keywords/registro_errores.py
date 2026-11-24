@@ -169,14 +169,19 @@ class Ejecucion:
               RETURNING e.id''',
             ('descartado', self.id))
 
-    def resolver_resumenes(self) -> int:
+    def resolver_resumenes(self, sql_huella: str) -> int:
         """resumirConvocatorias.py: los pendientes de 'resumen' cuya convocatoria
-        ya tiene título se resuelven."""
+        ya tiene título y la huella de sus datos clave al día se resuelven.
+        `sql_huella` es resumen.SQL_HUELLA (alias c): este módulo no importa
+        keywords/resumen.py (va en la imagen docker). Solo con título no basta:
+        un fallo al rehacer una ya resumida se cerraría en la misma ejecución y
+        nunca llegaría al tope de intentos."""
         return self._cerrar(
-            _SQL_CERRAR + '''
+            _SQL_CERRAR + f'''
               AND e.etapa = 'resumen'
               AND EXISTS (SELECT 1 FROM convocatorias c
-                          WHERE c.id = e.convocatoria_id AND c.titulo IS NOT NULL)
+                          WHERE c.id = e.convocatoria_id AND c.titulo IS NOT NULL
+                            AND c.resumen_huella = {sql_huella})
               RETURNING e.id''',
             ('resuelto', self.id))
 

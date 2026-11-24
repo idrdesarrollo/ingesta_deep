@@ -1,8 +1,9 @@
 """Título corto, resumen y objetivo de una convocatoria con un LLM remoto.
 
 Lo usa resumirConvocatorias.py (migración 013: convocatorias.titulo, resumen y
-resumen_version; 015 y 016: objetivo, objetivo_fuentes y objetivo_origen). El
-prompt, el esquema y la versión viven solo aquí.
+resumen_version; 015 y 016: objetivo y objetivo_origen; 017: resumen_huella y la
+tabla objetivo_fuentes). El prompt, el esquema, la versión y la huella de los
+datos clave (SQL_HUELLA) viven solo aquí.
 
 Entrada: los metadatos de BDNS de la convocatoria (`meta`, un dict con las
 claves de CAMPOS y de LISTAS) y sus fragmentos de los bloques BLOQUES_ENTRADA
@@ -15,9 +16,10 @@ normalizados (normalizar()). El objetivo sale de las bases cuando el modelo
 cita algún fragmento dado (origen 'bases', objetivo_fuentes con sus ids); si
 no, de los datos de BDNS (origen 'bdns', sin fuentes). Un objetivo 'bdns' con
 fragmentos dados está incompleto (objetivo_incompleto()): la tarea lo vuelve
-a intentar con las bases. El título y el resumen se generan una sola vez: si
-cambia el prompt, sube VERSION_PROMPT para que resumen_version distinga lo
-nuevo; lo ya guardado no se regenera.
+a intentar con las bases. El título y el resumen se rehacen solo si cambian los
+datos clave de la convocatoria (SQL_HUELLA): si cambia el prompt, sube
+VERSION_PROMPT para que resumen_version distinga lo nuevo; lo ya guardado no se
+regenera por eso.
 
 LLM: el de la estandarización (OpenRouter, LLM_MODELO, OPENROUTER_API_KEY;
 keywords/llm_estandarizador.py: cargar_config() y peticion()). Ya no usa
@@ -46,6 +48,17 @@ MAX_TEXTO_BLOQUE = 4000              # caracteres de cada bloque que ve el model
 MAX_OBJETIVO = 500                   # caracteres del objetivo guardado (el prompt pide 400)
 BLOQUES_ENTRADA = ("objeto", "beneficiarios", "cuantia")
 ESPERA_DIAS = 2                      # días que una convocatoria abierta espera a sus documentos
+
+# Huella de los datos clave de una convocatoria (alias c de convocatorias): si
+# cambia el presupuesto, la descripción, los plazos o los beneficiarios, el
+# título, el resumen y el objetivo se rehacen (migración 017,
+# convocatorias.resumen_huella). Una sola expresión, para leer y para comparar:
+# no copiarla en otro sitio (dos huellas distintas para los mismos datos).
+SQL_HUELLA = (
+    "md5(concat_ws('|', COALESCE(c.presupuesto_total::text, ''), COALESCE(c.descripcion, ''),"
+    " COALESCE(c.fecha_inicio_solicitud::text, ''), COALESCE(c.fecha_fin_solicitud::text, ''),"
+    " COALESCE(c.text_inicio, ''), COALESCE(c.text_fin, ''),"
+    " COALESCE(c.beneficiarios_ids::text, '')))")
 # Palabras que no pueden cerrar un título recortado («…de turismo de naturaleza en»).
 _SIN_CIERRE = {"a", "al", "con", "de", "del", "e", "el", "en", "entre", "la", "las", "los",
                "o", "para", "por", "sin", "sobre", "u", "y"}

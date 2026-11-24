@@ -15,3 +15,6 @@ temp/
 testrun/*
 .~lock*
 *.pkl
+
+# Backups de la base (backup_oceano_azul.bat): contienen datos, nunca al repo
+backups/

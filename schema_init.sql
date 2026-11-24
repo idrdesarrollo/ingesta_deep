@@ -2,6 +2,7 @@
 -- Océano Azul — Esquema PostgreSQL completo
 -- Ejecutar con: psql -U postgres -d oceano_azul -f schema_init.sql
 -- Requiere PostgreSQL 15+ con extensiones pgvector y uuid-ossp
+-- Estado final del esquema: incluye las migraciones 003, 006 a 017.
 -- =============================================================================
 
 -- Crear base de datos (ejecutar como superusuario si no existe):
@@ -102,17 +103,24 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     -- Cambiado desde VECTOR(1536) por migrations/003. Mantener sincronizado.
     embedding             VECTOR(1024),
 
-    -- Título corto y resumen generados con un LLM local (resumirConvocatorias.py,
-    -- keywords/resumen.py), una sola vez y solo para las convocatorias nuevas.
-    -- El UPSERT de datBBDD.py no las toca. Añadidas por migrations/013.
+    -- Título corto y resumen generados con un LLM (resumirConvocatorias.py,
+    -- keywords/resumen.py), solo para las convocatorias nuevas; se rehacen si
+    -- cambian sus datos clave (resumen_huella, 017). El UPSERT de datBBDD.py no
+    -- las toca. Añadidas por migrations/013.
     titulo                TEXT,
     resumen               TEXT,
     resumen_version       TEXT,                 -- prompt + modelo que las generó
-    -- Objetivo (015, 016): de las bases con citas o, sin bases, de los datos de BDNS
-    -- (origen 'bdns', se rehace con las bases cuando aparecen).
+    resumen_huella        TEXT,                 -- resumen.SQL_HUELLA de los datos que vio el modelo · 017
+    -- Objetivo (015, 016): de las bases con citas (tabla objetivo_fuentes, 017) o,
+    -- sin bases, de los datos de BDNS (origen 'bdns', se rehace con las bases).
     objetivo              TEXT,
-    objetivo_fuentes      BIGINT[],             -- ids de documento_chunks citados (sin FK)
     objetivo_origen       TEXT,                 -- 'bases' (citado) | 'bdns' (datos de BDNS) · 016
+
+    -- Revisión en BDNS (017): huella del último detalle procesado por completo
+    -- (el UPSERT la vacía; la escribe datBBDD al final del lote) y última vez
+    -- que se pidió a BDNS (cadencia de updateInfo.py).
+    bdns_hash             TEXT,
+    revisada_at           TIMESTAMPTZ,
 
     procesada             BOOLEAN NOT NULL DEFAULT FALSE,
     fuente                TEXT NOT NULL DEFAULT 'bdns',
@@ -124,10 +132,7 @@ CREATE TABLE IF NOT EXISTS convocatorias (
     CONSTRAINT chk_conv_objetivo CHECK (
         (objetivo IS NULL) = (objetivo_origen IS NULL)
         AND (objetivo IS NULL OR titulo IS NOT NULL)
-        AND (objetivo_origen IS NULL OR objetivo_origen IN ('bases', 'bdns'))
-        AND (objetivo_origen IS DISTINCT FROM 'bases'
-             OR (objetivo_fuentes IS NOT NULL AND cardinality(objetivo_fuentes) >= 1))
-        AND (objetivo_origen = 'bases' OR objetivo_fuentes IS NULL))
+        AND (objetivo_origen IS NULL OR objetivo_origen IN ('bases', 'bdns')))
 );
 
 -- Listado principal del dashboard (index-only scan, solo procesadas)
@@ -173,6 +178,32 @@ CREATE INDEX IF NOT EXISTS idx_docs_conv ON documentos (convocatoria_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_docs_conv_url ON documentos (convocatoria_id, url);
 
 -- =============================================================================
+-- 4a. anuncios — Anuncios de BDNS de cada convocatoria (extractos y otras
+--     publicaciones en diarios oficiales). La escribe datBBDD._guardar_anuncios:
+--     borra los que BDNS ya no lista y actualiza los demás (updated_at solo si
+--     cambia algo). texto = texto_html en texto plano. Añadida por migrations/017.
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS anuncios (
+    convocatoria_id   BIGINT NOT NULL REFERENCES convocatorias(id) ON DELETE CASCADE,
+    num_anuncio       BIGINT NOT NULL,              -- numAnuncio de BDNS
+    titulo            TEXT,
+    titulo_leng       TEXT,
+    texto_html        TEXT,                         -- tal como lo da BDNS
+    texto             TEXT,                         -- texto plano
+    texto_leng        TEXT,                         -- otra lengua, texto plano
+    url               TEXT,
+    cve               TEXT,
+    diario_oficial    TEXT,                         -- desDiarioOficial
+    fecha_publicacion DATE,                         -- datPublicacion
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (convocatoria_id, num_anuncio)
+);
+
+CREATE INDEX IF NOT EXISTS idx_anuncios_fts ON anuncios USING GIN (
+    to_tsvector('spanish', COALESCE(titulo, '') || ' ' || COALESCE(texto, '')));
+
+-- =============================================================================
 -- 4b. documento_chunks — Fragmentos de los documentos con su embedding
 --     La escribe ingest_documentos.py (docker) y la lee estandarizarConvocatorias.py.
 --     Venía de oceano-data; DDL tomada de la base de ingesta el 05/11/2026.
@@ -210,6 +241,23 @@ CREATE INDEX IF NOT EXISTS idx_chunks_fts
 -- Filtro por bloque (y bloque + convocatoria). Añadido por migrations/011.
 CREATE INDEX IF NOT EXISTS idx_chunks_bloque
     ON documento_chunks (bloque, convocatoria_id) WHERE bloque IS NOT NULL;
+
+-- =============================================================================
+-- 4c. objetivo_fuentes — Fragmentos que cita el objetivo (origen 'bases') de
+--     una convocatoria, en el orden de la cita. La escribe
+--     resumirConvocatorias.py. Con FK en cascada: al borrar un documento (y sus
+--     fragmentos) la cita desaparece. Sustituye a la columna
+--     convocatorias.objetivo_fuentes BIGINT[]. Añadida por migrations/017.
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS objetivo_fuentes (
+    convocatoria_id BIGINT   NOT NULL REFERENCES convocatorias(id)    ON DELETE CASCADE,
+    chunk_id        BIGINT   NOT NULL REFERENCES documento_chunks(id) ON DELETE CASCADE,
+    orden           SMALLINT NOT NULL,              -- orden de la cita (1, 2, ...)
+    PRIMARY KEY (convocatoria_id, chunk_id)
+);
+
+-- Sin él, cada borrado de fragmentos en cascada recorre la tabla entera.
+CREATE INDEX IF NOT EXISTS idx_objetivo_fuentes_chunk ON objetivo_fuentes (chunk_id);
 
 -- =============================================================================
 -- 5. scoring_results — Historial de cálculos de scoring V1-V9
@@ -369,8 +417,8 @@ CREATE TABLE IF NOT EXISTS errores_procesamiento (
                                CHECK (etapa IN ('listado', 'descarga', 'upsert', 'scoring',
                                                 'embedding', 'cierre', 'historial_v9',
                                                 'documento', 'bloque', 'resumen',
-                                                'objetivo')),
-                               -- 'bloque': 012 · 'resumen': 013 · 'objetivo': 016
+                                                'objetivo', 'anuncio')),
+                               -- 'bloque': 012 · 'resumen': 013 · 'objetivo': 016 · 'anuncio': 017
     codigo_bdns            TEXT,
     convocatoria_id        BIGINT REFERENCES convocatorias(id) ON DELETE SET NULL,
     documento_id           INTEGER,

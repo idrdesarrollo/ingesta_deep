@@ -44,7 +44,7 @@ class SelectorFalso:
 
 class ConnFalsa:
     def __init__(self, rowcount=0):
-        self.commits, self.cur = 0, mock.MagicMock()
+        self.commits, self.rollbacks, self.cur = 0, 0, mock.MagicMock()
         self.cur.__enter__.return_value.rowcount = rowcount
 
     def cursor(self):
@@ -52,6 +52,16 @@ class ConnFalsa:
 
     def commit(self):
         self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+
+def escritas(*ids):
+    """side_effect de execute_values: el UPDATE (fetch=True) devuelve esos ids."""
+    def ev(cur, sql, filas, **kw):
+        return [(i,) for i in ids] if kw.get("fetch") else None
+    return ev
 
 
 def silencio():
@@ -120,23 +130,30 @@ class LlmTest(unittest.TestCase):
 
 class SalidaTest(unittest.TestCase):
     def test_base_un_update_y_commit_por_lote_y_errores_con_etapa_resumen(self):
-        conn, ejecucion = ConnFalsa(rowcount=2), mock.Mock()
+        conn, ejecucion = ConnFalsa(), mock.Mock()
         salida = rc.Salida(conn, ejecucion, "m1")
-        with mock.patch.object(rc, "execute_values") as ev:
-            salida.guardar([(conv(1, [(11, "objeto", "o")]),
+        with mock.patch.object(rc, "execute_values", side_effect=escritas(1, 2)) as ev:
+            salida.guardar([(conv(1, [(11, "objeto", "o")], huella="h1"),
                              res("T1", "R1.", "O1.", [11, 12], (100, 20), 0.001)),
-                            (conv(2), res("T2", "R2.", "O2.", tokens=(50, 10), coste=0.0005))],
+                            (conv(2, huella="h2"), res("T2", "R2.", "O2.", tokens=(50, 10), coste=0.0005))],
                            [(conv(3), ValueError("vacío"))])
-        (llamada,) = ev.call_args_list
-        sql = llamada.args[1]
+        actualizar, fuentes = ev.call_args_list
+        sql = actualizar.args[1]
         self.assertIn("UPDATE convocatorias", sql)
         self.assertIn("c.titulo IS NULL", sql)                      # nunca sobrescribe
-        self.assertIn("objetivo_fuentes = v.fuentes, objetivo_origen = v.origen", sql)
-        self.assertIn("%s::bigint[]", llamada.kwargs["template"])
+        self.assertIn("resumen_huella = v.huella", sql)
+        self.assertNotIn("objetivo_fuentes", sql)                   # ya no es una columna (017)
+        self.assertTrue(actualizar.kwargs["fetch"])
         v = resumen.version("m1")
-        self.assertEqual(llamada.args[2], [(1, "T1", "R1.", v, "O1.", [11, 12], "bases"),
-                                           (2, "T2", "R2.", v, "O2.", None, "bdns")])
-        self.assertEqual(conn.commits, 1)
+        self.assertEqual(actualizar.args[2], [(1, "T1", "R1.", v, "O1.", "bases", "h1"),
+                                              (2, "T2", "R2.", v, "O2.", "bdns", "h2")])
+        # Fuentes: se borran las de las escritas y se insertan en el orden de la cita.
+        cur = conn.cur.__enter__.return_value
+        cur.execute.assert_called_once_with(rc.SQL_BORRAR_FUENTES, ([1, 2],))
+        self.assertIn("INSERT INTO objetivo_fuentes", fuentes.args[1])
+        self.assertIn("JOIN documento_chunks dc", fuentes.args[1])  # salta fragmentos borrados
+        self.assertEqual(fuentes.args[2], [(1, 11, 1), (1, 12, 2)])
+        self.assertEqual((conn.commits, conn.rollbacks), (1, 0))
         self.assertEqual((salida.guardadas, salida.con_objetivo, salida.de_bases), (2, 2, 1))
         self.assertEqual((salida.incompletos, salida.vistas), (0, 3))   # el 2 no tiene bases
         self.assertEqual((salida.tokens_entrada, salida.tokens_salida), (150, 30))
@@ -145,6 +162,55 @@ class SalidaTest(unittest.TestCase):
         self.assertEqual(args[0], "resumen")
         self.assertEqual((kwargs["convocatoria_id"], kwargs["codigo_bdns"]), (3, "900003"))
         self.assertEqual(kwargs["contexto"], {"modelo": "m1", "version": v, "pasada": "nuevas"})
+
+    def test_fuentes_solo_de_las_escritas(self):
+        conn = ConnFalsa()
+        salida = rc.Salida(conn, mock.Mock(), "m1")
+        with mock.patch.object(rc, "execute_values", side_effect=escritas(2)) as ev:
+            salida.guardar([(conv(1), res(fuentes=[11])), (conv(2), res(fuentes=[21]))], [])
+        _, fuentes = ev.call_args_list
+        self.assertEqual(fuentes.args[2], [(2, 21, 1)])
+        conn.cur.__enter__.return_value.execute.assert_called_once_with(rc.SQL_BORRAR_FUENTES, ([2],))
+        self.assertEqual(salida.guardadas, 1)
+
+    def test_ninguna_escrita_no_toca_las_fuentes(self):
+        conn = ConnFalsa()
+        with mock.patch.object(rc, "execute_values", side_effect=escritas()) as ev:
+            rc.Salida(conn, mock.Mock(), "m1").guardar([(conv(1), res(fuentes=[11]))], [])
+        self.assertEqual(ev.call_count, 1)
+        conn.cur.__enter__.return_value.execute.assert_not_called()
+        self.assertEqual(conn.commits, 1)
+
+    def test_un_fallo_deshace_el_lote(self):
+        conn = ConnFalsa()
+
+        def ev(cur, sql, filas, **kw):
+            if "objetivo_fuentes" in sql:
+                raise RuntimeError("FK")
+            return [(1,)]
+        with mock.patch.object(rc, "execute_values", side_effect=ev), self.assertRaises(RuntimeError):
+            rc.Salida(conn, mock.Mock(), "m1").guardar([(conv(1), res(fuentes=[11]))], [])
+        self.assertEqual((conn.commits, conn.rollbacks), (0, 1))
+
+    def test_pasada_de_cambios_rehace_todo_con_la_huella_nueva(self):
+        conn, ejecucion = ConnFalsa(), mock.Mock()
+        salida = rc.Salida(conn, ejecucion, "m1")
+        salida.modo = "cambios"
+        with mock.patch.object(rc, "execute_values", side_effect=escritas(1)) as ev:
+            salida.guardar([(conv(1, [(11, "objeto", "o")], huella="nueva"),
+                             res("T", "R.", "O.", [11]))],
+                           [(conv(2), ValueError("x"))])
+        actualizar, fuentes = ev.call_args_list
+        sql = actualizar.args[1]
+        self.assertIn("c.titulo IS NOT NULL", sql)
+        self.assertNotIn("c.titulo IS NULL", sql)
+        self.assertIn("titulo = v.titulo", sql)
+        self.assertEqual(actualizar.args[2], [(1, "T", "R.", resumen.version("m1"), "O.", "bases", "nueva")])
+        self.assertEqual(fuentes.args[2], [(1, 11, 1)])
+        self.assertEqual((salida.rehechas, salida.guardadas, salida.completados), (1, 0, 0))
+        args, kwargs = ejecucion.registrar.call_args
+        self.assertEqual((args[0], kwargs["convocatoria_id"], kwargs["contexto"]["pasada"]),
+                         ("resumen", 2, "cambios"))
 
     def test_objetivo_sin_cita_habiendo_bases_es_error_objetivo(self):
         ejecucion = mock.Mock()
@@ -157,19 +223,23 @@ class SalidaTest(unittest.TestCase):
         self.assertEqual((salida.incompletos, salida.errores), (2, 0))
 
     def test_pasada_del_objetivo_solo_toca_el_objetivo(self):
-        conn, ejecucion = ConnFalsa(rowcount=1), mock.Mock()
+        conn, ejecucion = ConnFalsa(), mock.Mock()
         salida = rc.Salida(conn, ejecucion, "m1")
         salida.modo = "objetivo"
-        with mock.patch.object(rc, "execute_values") as ev:
+        with mock.patch.object(rc, "execute_values", side_effect=escritas(1)) as ev:
             salida.guardar([(conv(1, [(11, "objeto", "o")]), res("T", "R.", "O.", [11]))],
                            [(conv(2), ValueError("x"))])
-        (llamada,) = ev.call_args_list
+        llamada, fuentes = ev.call_args_list
         sql = llamada.args[1]
         self.assertNotIn("titulo =", sql)
         self.assertNotIn("resumen =", sql)
+        self.assertNotIn("resumen_huella", sql)
         self.assertIn("c.titulo IS NOT NULL", sql)
-        self.assertIn("c.objetivo_origen = 'bdns' AND v.origen = 'bases'", sql)
-        self.assertEqual(llamada.args[2], [(1, "O.", [11], "bases")])
+        self.assertIn("c.objetivo_origen = 'bdns' AND v.origen = 'bases'", sql)   # nunca bdns por bdns
+        self.assertIn("c.objetivo_origen = 'bases'", sql)                         # bases sin fuentes
+        self.assertIn("NOT EXISTS (SELECT 1 FROM objetivo_fuentes f", sql)
+        self.assertEqual(llamada.args[2], [(1, "O.", "bases")])
+        self.assertEqual(fuentes.args[2], [(1, 11, 1)])
         self.assertEqual((salida.completados, salida.guardadas), (1, 0))
         self.assertEqual(ejecucion.registrar.call_args.args[0], "objetivo")
 
@@ -234,36 +304,46 @@ class EjecutarTest(unittest.TestCase):
         base = dict(desde=date(2026, 11, 11), limite=None, codigo=None, lote=50, hilos=2, ensayo=None)
         return SimpleNamespace(**dict(base, **kw))
 
-    def test_dos_pasadas_objetivo_primero_con_el_corte_y_la_configuracion(self):
+    def test_siembra_y_tres_pasadas_en_orden_con_el_corte_y_la_configuracion(self):
         conn = ConnFalsa()
         with mock.patch.object(rc, "Selector") as sel, \
                 mock.patch.object(rc, "recorrer", return_value=None) as rec, silencio():
             codigo = rc.ejecutar(conn, None, self.args(codigo="931851"), CONFIG)
         self.assertEqual(codigo, 0)
-        self.assertEqual([c.kwargs["modo"] for c in sel.call_args_list], ["objetivo", "nuevas"])
+        conn.cur.execute.assert_called_once_with(rc.SQL_SIEMBRA)     # sin LLM, antes de las pasadas
+        self.assertEqual(conn.commits, 1)
+        self.assertEqual([c.kwargs["modo"] for c in sel.call_args_list], ["cambios", "objetivo", "nuevas"])
         self.assertEqual(sel.call_args.args[1], date(2026, 11, 11))
         self.assertEqual(sel.call_args.kwargs["codigo"], "931851")
-        self.assertEqual(rec.call_count, 2)
+        self.assertEqual(rec.call_count, 3)
 
-    def test_el_limite_cuenta_las_dos_pasadas(self):
+    def test_ensayo_no_siembra(self):
+        conn = ConnFalsa()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rc, "Selector"), \
+                mock.patch.object(rc, "recorrer", return_value=None), silencio():
+            rc.ejecutar(conn, None, self.args(ensayo=os.path.join(d, "e.csv")), CONFIG)
+        conn.cur.execute.assert_not_called()
+        self.assertEqual(conn.commits, 0)
+
+    def test_el_limite_cuenta_las_tres_pasadas(self):
         resumir = mock.Mock(return_value=res())
-        selectores = {"objetivo": SelectorFalso([conv(1), conv(2)]),
-                      "nuevas": SelectorFalso([conv(3), conv(4), conv(5)])}
-        with mock.patch.object(rc, "Selector", side_effect=lambda *a, modo, **k: selectores[modo]), \
-                mock.patch.object(rc, "execute_values"), silencio():
-            rc.ejecutar(ConnFalsa(1), mock.Mock(), self.args(limite=3), CONFIG, resumir=resumir)
-        self.assertEqual([c.args[1]["id"] for c in resumir.call_args_list], [1, 2, 3])
-        with mock.patch.object(rc, "Selector", side_effect=lambda *a, modo, **k: selectores[modo]), \
-                mock.patch.object(rc, "execute_values"), silencio():
-            resumir.reset_mock()
-            rc.ejecutar(ConnFalsa(1), mock.Mock(), self.args(limite=2), CONFIG, resumir=resumir)
-        self.assertEqual([c.args[1]["id"] for c in resumir.call_args_list], [1, 2])
+        selectores = {"cambios": SelectorFalso([conv(1)]),
+                      "objetivo": SelectorFalso([conv(2), conv(3)]),
+                      "nuevas": SelectorFalso([conv(4), conv(5), conv(6)])}
+        for limite, esperados in ((4, [1, 2, 3, 4]), (2, [1, 2])):
+            with self.subTest(limite=limite), \
+                    mock.patch.object(rc, "Selector", side_effect=lambda *a, modo, **k: selectores[modo]), \
+                    mock.patch.object(rc, "execute_values", side_effect=escritas()), silencio():
+                resumir.reset_mock()
+                rc.ejecutar(ConnFalsa(), mock.Mock(), self.args(limite=limite), CONFIG, resumir=resumir)
+            self.assertEqual([c.args[1]["id"] for c in resumir.call_args_list], esperados)
 
     def test_resumir_recibe_la_configuracion(self):
         resumir = mock.Mock(return_value=res())
-        selectores = {"objetivo": SelectorFalso([]), "nuevas": SelectorFalso([conv(1)])}
+        selectores = {"cambios": SelectorFalso([]), "objetivo": SelectorFalso([]),
+                      "nuevas": SelectorFalso([conv(1)])}
         with mock.patch.object(rc, "Selector", side_effect=lambda *a, modo, **k: selectores[modo]), \
-                mock.patch.object(rc, "execute_values"), silencio():
+                mock.patch.object(rc, "execute_values", side_effect=escritas(1)), silencio():
             self.assertEqual(rc.ejecutar(ConnFalsa(1), mock.Mock(), self.args(), CONFIG,
                                          resumir=resumir), 0)
         self.assertIs(resumir.call_args.args[0], CONFIG)
@@ -306,6 +386,25 @@ class SelectorTest(unittest.TestCase):
         self.assertIn("make_interval(days => %(espera)s)", w)            # misma espera
         self.assertIn("e.etapa = 'objetivo' AND e.estado = 'pendiente'", w)
         self.assertNotIn("e.etapa = 'resumen'", w)
+        # objetivo 'bases' que se quedó sin fuentes (se borraron sus documentos)
+        self.assertIn("c.objetivo_origen = 'bases'", w)
+        self.assertIn("NOT EXISTS (SELECT 1 FROM objetivo_fuentes f WHERE f.convocatoria_id = c.id)", w)
+
+    def test_filtros_de_la_pasada_de_cambios(self):
+        w = rc.Selector(mock.Mock(), date(2026, 11, 11), modo="cambios").where
+        self.assertIn("c.titulo IS NOT NULL", w)
+        self.assertIn("c.created_at >= %(desde)s", w)
+        self.assertIn("c.resumen_huella IS NOT NULL", w)                # sin sembrar no es un cambio
+        self.assertIn(f"c.resumen_huella <> {resumen.SQL_HUELLA}", w)
+        self.assertIn("make_interval(days => %(espera)s)", w)            # misma espera
+        self.assertIn("e.etapa = 'resumen' AND e.estado = 'pendiente'", w)  # mismo tope que las nuevas
+        self.assertNotIn("e.etapa = 'objetivo'", w)
+
+    def test_la_entrada_trae_la_huella_de_los_datos(self):
+        self.assertIn(f"{resumen.SQL_HUELLA} AS huella", rc.SQL_LOTE)
+        self.assertIn(resumen.SQL_HUELLA, rc.SQL_SIEMBRA)
+        self.assertIn("c.resumen_huella IS NULL", rc.SQL_SIEMBRA)
+        self.assertIn("c.titulo IS NOT NULL", rc.SQL_SIEMBRA)
 
     def test_lote_une_fragmentos_por_convocatoria(self):
         cur = mock.Mock()
@@ -324,6 +423,18 @@ class SelectorTest(unittest.TestCase):
         cur.fetchall.return_value = []
         self.assertEqual(rc.Selector(cur, date.today()).lote(0), [])
         self.assertEqual(cur.execute.call_count, 1)
+
+
+class HuellaTest(unittest.TestCase):
+    def test_datos_clave(self):
+        h = resumen.SQL_HUELLA
+        for campo in ("presupuesto_total", "descripcion", "fecha_inicio_solicitud",
+                      "fecha_fin_solicitud", "text_inicio", "text_fin", "beneficiarios_ids"):
+            self.assertIn(f"c.{campo}", h)
+        for campo in ("estado_vigencia", "regiones_ids", "sectores_ids", "descripcion_leng"):
+            self.assertNotIn(campo, h)
+        self.assertTrue(h.startswith("md5("))
+        self.assertNotIn("%", h)                     # va dentro de sentencias con parámetros
 
 
 if __name__ == "__main__":

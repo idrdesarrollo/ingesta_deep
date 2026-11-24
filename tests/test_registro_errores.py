@@ -184,11 +184,13 @@ class CerrarTest(unittest.TestCase):
     def test_resolver_resumenes(self):
         db = DbFalsa(devolver=[(1,), (2,)])
         ej = Ejecucion(db, 'resumirConvocatorias')
-        self.assertEqual(ej.resolver_resumenes(), 2)
+        self.assertEqual(ej.resolver_resumenes("md5(c.descripcion)"), 2)
         (sql, data), = db.sentencias
         self.assertIn("e.estado = 'pendiente'", sql)
         self.assertIn("e.etapa = 'resumen'", sql)
         self.assertIn('c.titulo IS NOT NULL', sql)
+        # una resumida con la huella desfasada (pendiente de rehacer) sigue pendiente
+        self.assertIn('c.resumen_huella = md5(c.descripcion)', sql)
         self.assertEqual(data, ('resuelto', ej.id))
 
     def test_resolver_objetivos(self):
