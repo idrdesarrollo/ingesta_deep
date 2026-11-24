@@ -95,7 +95,7 @@
 
   Después, `python updateInfo.py --codigo <una de ellas>` imprime «sin cambios: 1 de 1» y no crea fila nueva en `scoring_results`. Medir el tiempo por convocatoria.
 - [x] 7.3 Proponer `LIMITE_REVISION` a partir de la medición, fijarlo en el `.bat` y mostrar el diff final de la rama para su aprobación antes del commit.
-- [ ] 7.4 Pedir confirmación y lanzar `python resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite 20`. Comprobar con un SELECT de solo lectura:
+- [x] 7.4 Pedir confirmación y lanzar `python resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite 20`. Comprobar con un SELECT de solo lectura:
   - que todas las resumidas tienen `resumen_huella`;
   - que la pasada de cambios solo envió las que cambiaron sus datos clave en la revisión del 7.2;
   - que `objetivo_fuentes` tiene las mismas citas que antes de la migración más las nuevas.
