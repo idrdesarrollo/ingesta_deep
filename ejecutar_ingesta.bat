@@ -52,7 +52,10 @@ set "LIMITE_RESUMEN=1000"
 rem Paso 2: máximo de convocatorias que reprocesa por ejecución (las de error más antiguo).
 set "LIMITE_REPROCESO=200"
 rem Paso 3: máximo de convocatorias que revisa en BDNS por ejecución (primero las del
-rem grupo diario; 0,5 s de pausa entre peticiones: 2000 son unos 25-30 min).
+rem grupo diario; 0,5 s de pausa entre peticiones). Medido el 2026-11-24: ~1,9 s por
+rem convocatoria cambiada (UPSERT, anuncios, scoring y embedding) y ~1 s sin cambios.
+rem 2000 son ~1 h los primeros días (nada tiene huella aún: ~8.300 por revisar) y
+rem ~35 min después, cuando casi todas salen "sin cambios".
 set "LIMITE_REVISION=2000"
 
 cd /d "%PROYECTO%"

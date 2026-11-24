@@ -89,12 +89,12 @@
 ## 7. Integración (con aprobación del usuario en cada paso)
 
 - [x] 7.1 Con la migración ya aplicada por el usuario, ejecutar `python updateInfo.py --dry-run` y revisar el recuento por grupo. No escribe nada.
-- [ ] 7.2 Pedir confirmación y lanzar el ensayo `python updateInfo.py --limite 50`. Comprobar, con un SELECT de solo lectura:
+- [x] 7.2 Pedir confirmación y lanzar el ensayo `python updateInfo.py --limite 50`. Comprobar, con un SELECT de solo lectura:
   - que hay filas en `anuncios` (la convocatoria 934425 si entra, o la que se pase con `--codigo 934425`);
   - que las 50 tienen `bdns_hash` y `revisada_at`.
 
   Después, `python updateInfo.py --codigo <una de ellas>` imprime «sin cambios: 1 de 1» y no crea fila nueva en `scoring_results`. Medir el tiempo por convocatoria.
-- [ ] 7.3 Proponer `LIMITE_REVISION` a partir de la medición, fijarlo en el `.bat` y mostrar el diff final de la rama para su aprobación antes del commit.
+- [x] 7.3 Proponer `LIMITE_REVISION` a partir de la medición, fijarlo en el `.bat` y mostrar el diff final de la rama para su aprobación antes del commit.
 - [ ] 7.4 Pedir confirmación y lanzar `python resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite 20`. Comprobar con un SELECT de solo lectura:
   - que todas las resumidas tienen `resumen_huella`;
   - que la pasada de cambios solo envió las que cambiaron sus datos clave en la revisión del 7.2;
