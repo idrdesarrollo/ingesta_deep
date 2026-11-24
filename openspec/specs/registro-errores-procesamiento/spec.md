@@ -8,8 +8,8 @@ Dejar constancia en la base de datos de cada error que ocurre al traer, guardar,
 
 ### Requirement: Registro de cada error
 Cada error de las etapas cubiertas SHALL guardarse como una fila nueva en la tabla `errores_procesamiento`, con:
-- `etapa`: una de `listado`, `descarga`, `upsert`, `scoring`, `embedding`, `cierre`, `historial_v9` o `documento`;
-- `tarea`: el script que lo produjo (por ejemplo `convocatoriasFecha`, `updateInfo`, `reprocesarErrores`, `ingest_documentos`);
+- `etapa`: una de `listado`, `descarga`, `upsert`, `scoring`, `embedding`, `cierre`, `historial_v9`, `documento`, `bloque`, `resumen` u `objetivo`;
+- `tarea`: el script que lo produjo (por ejemplo `convocatoriasFecha`, `updateInfo`, `reprocesarErrores`, `ingest_documentos`, `clasificarBloques`, `resumirConvocatorias`);
 - `ejecucion_id`: identificador de la ejecución, igual para todos los errores de una misma ejecución de una tarea;
 - `codigo_bdns` y `convocatoria_id` cuando el error es de una convocatoria concreta (`convocatoria_id` vacío si la convocatoria aún no existe en la base de datos);
 - `documento_id` cuando el error es de un documento. Se conserva aunque el documento se borre después;
@@ -229,3 +229,16 @@ Cada tarea cubierta SHALL imprimir al terminar su `ejecucion_id` y el número de
 #### Scenario: Fin de la ingesta de documentos
 - **WHEN** termina `ingest_documentos.py` habiendo registrado 5 errores de documentos
 - **THEN** la salida incluye su `ejecucion_id` y "5 errores registrados"
+
+### Requirement: Errores del resumen
+`resumirConvocatorias.py` SHALL registrar un error con `etapa = 'resumen'`, `tarea = 'resumirConvocatorias'`, `convocatoria_id`, `codigo_bdns` y, en `contexto`, el modelo y la versión del resumen, cuando falla el resumen de una convocatoria. Que OpenRouter no responda (red, 429 o 5xx tras reintentar) MUST NOT registrarse como error.
+
+Al terminar cada ejecución con escritura, los errores `resumen` pendientes de convocatorias que ya tienen `titulo` SHALL pasar a `resuelto`. Los errores `resumen` MUST NOT cerrarse por ninguna otra vía, y `reprocesarErrores.py` MUST NOT seleccionarlos.
+
+#### Scenario: Resumen que falla y luego funciona
+- **WHEN** una convocatoria tiene un error `resumen` pendiente y una ejecución posterior la resume
+- **THEN** ese error pasa a `resuelto`
+
+#### Scenario: Reproceso
+- **WHEN** una convocatoria solo tiene errores `resumen` pendientes y se ejecuta `reprocesarErrores.py`
+- **THEN** no se selecciona ni se pide a BDNS

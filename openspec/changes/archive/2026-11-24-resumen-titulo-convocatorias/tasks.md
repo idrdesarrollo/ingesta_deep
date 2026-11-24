@@ -18,7 +18,7 @@
 - [x] 1.2 Con aprobación explícita del usuario y tras `pg_dump`, aplicar la 013 a la base local. Verificar con `\d convocatorias` y con `SELECT count(*) FROM convocatorias WHERE titulo IS NOT NULL` = 0.
 
 - [x] 1.3 Crear `migrations/015_convocatorias_objetivo.sql` (cabecera, `BEGIN`/`COMMIT`, `objetivo TEXT`, `objetivo_fuentes BIGINT[]`, `chk_conv_objetivo` y `DO $$` de verificación) y actualizar igual `schema_init.sql`.
-- [ ] 1.4 (usuario) Tras `pg_dump`, aplicar la 015. Verificar con `\d convocatorias` que están las dos columnas y el CHECK.
+- [x] 1.4 (usuario) Tras `pg_dump`, aplicar la 015. Verificar con `\d convocatorias` que están las dos columnas y el CHECK.
 
 ## 2. Módulo `keywords/resumen.py`
 
@@ -38,8 +38,8 @@
 - [x] 2.3 Objetivo con citas (design.md §10): `seleccion()` numera los fragmentos `[F1]`…; el esquema y el prompt piden `objetivo` y `objetivo_citas`; `normalizar(salida, ids)` devuelve `(titulo, resumen, objetivo, objetivo_fuentes)` y deja el objetivo en NULL sin cita válida; `VERSION_PROMPT = "3"`. En la tarea: los fragmentos llevan su id, el UPDATE escribe `objetivo` y `objetivo_fuentes`, y el CSV de ensayo trae `objetivo`, `objetivo_fuentes` y `texto_citado`. Verificado con `tests/test_resumen.py` y `tests/test_resumir_convocatorias.py` en verde.
 - [x] 2.4 Pasar del Ollama local al LLM de la estandarización (design.md §11): `llm_estandarizador.peticion()` compartida, `resumen.cargar_config()`, `ServicioNoDisponible` / `AccesoDenegado`, sin `max_tokens`, `MAX_TEXTO_BLOQUE = 4000`, `VERSION_PROMPT = "5"`, coste en el log, código 2 con configuración no válida o `simulado`. Verificado con la suite en verde y el ensayo real del 2026-11-17 (`output/resumen_ensayo_openrouter.csv`: 33/33, 16 con objetivo, 0,041 $).
 - [x] 2.5 Objetivo siempre con su origen (design.md §12): migración 016 (`objetivo_origen`, `chk_conv_objetivo` nuevo, etapa `objetivo`) y `schema_init.sql`; prompt v6; `_objetivo()` con origen y `objetivo_incompleto()`; pasada del objetivo antes de la de nuevas (`PENDIENTE["objetivo"]`, `SQL_OBJETIVO`); errores `objetivo` y `Ejecucion.resolver_objetivos()`. Verificado con la suite en verde.
-- [ ] 2.6 (usuario) Tras `pg_dump`, aplicar la 016. Verificar con `\d convocatorias` la columna y el CHECK.
-- [ ] 2.2 Ensayo del prompt contra el modelo real con 50–100 convocatorias (`--ensayo`, ver 3.3) y lectura a mano con el usuario: que no se invente datos, que el título sea ≤ 90 y no administrativo, que las convocatorias en catalán o gallego salgan en español, y que el objetivo diga la finalidad y sus citas (`texto_citado`) la justifiquen. Ajustar `INSTRUCCIONES`, y subir `VERSION_PROMPT` si cambian, hasta tener el visto bueno. Verificar con el CSV revisado y aprobado.
+- [x] 2.6 (usuario) Tras `pg_dump`, aplicar la 016. Verificar con `\d convocatorias` la columna y el CHECK.
+- [x] 2.2 Ensayo del prompt contra el modelo real con 50–100 convocatorias (`--ensayo`, ver 3.3) y lectura a mano con el usuario: que no se invente datos, que el título sea ≤ 90 y no administrativo, que las convocatorias en catalán o gallego salgan en español, y que el objetivo diga la finalidad y sus citas (`texto_citado`) la justifiquen. Ajustar `INSTRUCCIONES`, y subir `VERSION_PROMPT` si cambian, hasta tener el visto bueno. Verificar con el CSV revisado y aprobado.
 
 ## 3. Tarea `resumirConvocatorias.py`
 
@@ -65,7 +65,7 @@
   - el SQL de pendientes contiene el corte por `created_at`, `estado_vigencia <> 'Abierta'`, el plazo de `ESPERA_DIAS` y la exclusión por intentos.
 
   Ejecutar `python -m unittest discover tests` en verde.
-- [ ] 3.4 Prueba en la base local (tras 1.2 y 2.2), con aprobación del usuario: `python resumirConvocatorias.py --desde <ayer> --limite 20`. Verificar:
+- [x] 3.4 Prueba en la base local (tras 1.2 y 2.2), con aprobación del usuario: `python resumirConvocatorias.py --desde <ayer> --limite 20`. Verificar:
   - que las convocatorias resumidas tienen las 3 columnas, y `objetivo` con `objetivo_fuentes` las que tienen bases;
   - que una segunda ejecución no vuelve a enviar esas convocatorias al modelo;
   - que una convocatoria con `created_at` anterior al corte sigue con `titulo` NULL;
@@ -73,7 +73,7 @@
 
 ## 4. Proceso diario y documentación
 
-- [ ] 4.1 `ejecutar_ingesta.bat` (paso 6 activado el 2026-11-17 por petición del usuario; falta la ejecución completa):
+- [x] 4.1 `ejecutar_ingesta.bat` (paso 6 activado el 2026-11-17 por petición del usuario; falta la ejecución completa):
   - paso `6/7 resumirConvocatorias` tras `clasificarBloques` con `--desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN%`;
   - la estandarización pasa a `7/7`;
   - variables `RESUMEN_DESDE` (día del despliegue − 1) y `LIMITE_RESUMEN=1000`, comentadas;
