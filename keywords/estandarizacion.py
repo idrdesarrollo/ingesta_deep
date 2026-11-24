@@ -99,10 +99,11 @@ def comprobar_tablas(db) -> None:
 
 
 def universo(db, niveles=NIVELES_DEFECTO) -> list[tuple[int, str]]:
-    """(id, codigo_bdns) de las abiertas para PYME (código BDNS 3) o gran
-    empresa (4) cuyo scoring vigente está en `niveles` (ESTANDARIZACION_NIVELES,
-    por defecto 'azul' y 'oportunidad'). Se filtra por
-    el código del catálogo, no por su id SERIAL. Más recientes primero (fecha
+    """(id, codigo_bdns) de las abiertas para personas jurídicas sin
+    actividad económica (código BDNS 2), PYME (3) o gran empresa (4) cuyo
+    scoring vigente está en `niveles` (ESTANDARIZACION_NIVELES, por defecto
+    'azul' y 'oportunidad'). Se filtra por el código del catálogo, no por su
+    id SERIAL. Más recientes primero (fecha
     de recepción en BDNS), para que --limite gaste el presupuesto en las
     convocatorias nuevas."""
     filas = db.query(
@@ -110,7 +111,7 @@ def universo(db, niveles=NIVELES_DEFECTO) -> list[tuple[int, str]]:
         "WHERE c.estado_vigencia = 'Abierta' "
         "  AND EXISTS (SELECT 1 FROM catalogo_items ci "
         "              WHERE ci.id = ANY(c.beneficiarios_ids) "
-        "                AND ci.tipo = 'beneficiario' AND ci.codigo IN ('3', '4')) "
+        "                AND ci.tipo = 'beneficiario' AND ci.codigo IN ('2', '3', '4')) "
         "  AND EXISTS (SELECT 1 FROM scoring_results sr "
         "              WHERE sr.convocatoria_id = c.id AND sr.es_vigente "
         "                AND sr.nivel_asignado = ANY(%s)) "

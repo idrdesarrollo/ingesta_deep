@@ -532,7 +532,7 @@ cola. Los umbrales sí son los activos: no hay `umbrales_snapshot` en el esquema
 
 **Estandarización** (`keywords/preprocesado_texto.py` → `llm_estandarizador.py`
 → `ficha_estandarizada.py`, orquestado por `keywords/estandarizacion.py`):
-universo = abiertas con beneficiario BDNS `3` o `4` (por `catalogo_items.codigo`)
+universo = abiertas con beneficiario BDNS `2`, `3` o `4` (por `catalogo_items.codigo`)
 y scoring vigente `azul` u `oportunidad` (`scoring_results.nivel_asignado`),
 de la más reciente a la más antigua (`fecha_recepcion DESC`),
 y todos sus documentos relevantes troceados; preprocesado determinista (fuera

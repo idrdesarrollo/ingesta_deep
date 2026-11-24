@@ -244,6 +244,7 @@ _PLANTILLA_RE = re.compile(r"m[aá]ximo\s+(?:de\s+)?(\d+)\s+(?:empleados|trabaja
 _HASTA_EUROS_RE = re.compile(r"hasta\s+(?:un\s+m[aá]ximo\s+de\s+)?(\d{1,3}(?:\.\d{3})*"
                              r"(?:,\d+)?|\d+(?:,\d+)?)\s*(?:euros|€)", re.IGNORECASE)
 _TIPOS_POR_CODIGO = {
+    "2": ["otros"],
     "3": ["microempresa", "pequena", "mediana", "autonomo"],
     "4": ["gran_empresa"],
 }
