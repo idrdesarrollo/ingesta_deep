@@ -14,6 +14,10 @@ Mantiene la semántica que tenía RPA.Database.query():
 Credenciales por variables de entorno (DB_NAME, DB_USER, DB_PASSWORD,
 DB_HOST, DB_PORT y, opcional, DB_SSLMODE), que pueden venir de un fichero
 .env en la raíz del proyecto (ver .env.example). Nunca en el código.
+
+conectar_plataforma() abre la base de la plataforma IDR (catálogo de
+procedimientos) con las mismas variables con prefijo PLATAFORMA_ y en sesión
+de solo lectura: el robot nunca escribe allí.
 """
 
 import os
@@ -72,20 +76,23 @@ class Database:
         self._conn.close()
 
 
-def _connect():
+def _connect(prefijo: str = "DB_"):
+    def var(nombre, defecto=None):
+        return os.environ.get(prefijo + nombre, defecto)
+
     opciones = dict(
-        dbname=os.environ.get("DB_NAME", "oceano_azul"),
-        user=os.environ.get("DB_USER", "postgres"),
-        password=os.environ.get("DB_PASSWORD"),
-        host=os.environ.get("DB_HOST", "localhost"),
-        port=int(os.environ.get("DB_PORT", "5432")),
+        dbname=var("NAME", "oceano_azul"),
+        user=var("USER", "postgres"),
+        password=var("PASSWORD"),
+        host=var("HOST", "localhost"),
+        port=int(var("PORT", "5432")),
         # Keepalives TCP: evitan que un firewall/NAT corte la conexión con el
         # servidor remoto mientras está inactiva.
         keepalives=1, keepalives_idle=60, keepalives_interval=10, keepalives_count=5,
     )
-    # Sin DB_SSLMODE, libpq usa su valor por defecto ('prefer').
-    if os.environ.get("DB_SSLMODE"):
-        opciones["sslmode"] = os.environ["DB_SSLMODE"]
+    # Sin <prefijo>SSLMODE, libpq usa su valor por defecto ('prefer').
+    if var("SSLMODE"):
+        opciones["sslmode"] = var("SSLMODE")
     return psycopg2.connect(**opciones)
 
 
@@ -108,3 +115,14 @@ def conectar_transaccional():
     conn = _connect()
     conn.autocommit = False
     return conn
+
+
+def conectar_plataforma() -> Database:
+    """Base de la plataforma IDR (PLATAFORMA_DB_*), en autocommit y sesión de
+    solo lectura: cualquier escritura la rechaza el servidor. ValueError si
+    falta PLATAFORMA_DB_NAME (sin ella se abriría la base por defecto)."""
+    if not os.environ.get("PLATAFORMA_DB_NAME"):
+        raise ValueError("PLATAFORMA_DB_NAME es obligatoria para leer la base de la plataforma")
+    conn = _connect("PLATAFORMA_DB_")
+    conn.set_session(readonly=True, autocommit=True)
+    return Database(conn)

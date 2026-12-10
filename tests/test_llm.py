@@ -156,6 +156,49 @@ class TestOpenRouter(unittest.TestCase):
         self.assertNotIn(CLAVE, r.error)
 
 
+class TestDecision(unittest.TestCase):
+    PREGUNTAS = {"p": {"type": "choice", "instructions": "¿Cuál?",
+                       "criteria": {"a": "Opción A", "b": "Opción B"}}}
+
+    def _respuesta(self, status=200, datos=None):
+        r = mock.Mock(status_code=status, text=f"clave {CLAVE} rechazada")
+        r.json.return_value = datos
+        return r
+
+    def test_cuerpo_url_y_respuesta(self):
+        answers = {"p": {"type": "choice", "choice": "a", "probabilities": {"a": 0.9, "b": 0.1}}}
+        usage = {"input_tokens": 100, "cost": 0.00001}
+        with mock.patch.object(llm.requests, "post",
+                               return_value=self._respuesta(datos={"answers": answers,
+                                                                   "usage": usage})) as post:
+            r = llm.decision(config(), "typesafe/jev-1.13", {"x": 1}, self.PREGUNTAS)
+        self.assertEqual(r, (answers, usage))
+        self.assertEqual(post.call_args.args[0], "https://openrouter.ai/api/alpha/decisions")
+        self.assertEqual(post.call_args.kwargs["json"],
+                         {"model": "typesafe/jev-1.13", "state": {"x": 1},
+                          "questions": self.PREGUNTAS})
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], f"Bearer {CLAVE}")
+
+    def test_http_402_sin_la_clave(self):
+        with mock.patch.object(llm.requests, "post", return_value=self._respuesta(status=402)):
+            with self.assertRaises(llm.ErrorHTTP) as ctx:
+                llm.decision(config(), "m", "s", self.PREGUNTAS)
+        self.assertEqual(ctx.exception.status, 402)
+        self.assertNotIn(CLAVE, str(ctx.exception))
+
+    def test_sin_answers(self):
+        with mock.patch.object(llm.requests, "post",
+                               return_value=self._respuesta(datos={"error": "x"})):
+            with self.assertRaises(ValueError):
+                llm.decision(config(), "m", "s", self.PREGUNTAS)
+
+    def test_red_se_propaga(self):
+        with mock.patch.object(llm.requests, "post",
+                               side_effect=requests.ConnectionError("sin red")):
+            with self.assertRaises(requests.ConnectionError):
+                llm.decision(config(), "m", "s", self.PREGUNTAS)
+
+
 class TestSimulado(unittest.TestCase):
     def test_determinista_y_contador(self):
         e = entrada()

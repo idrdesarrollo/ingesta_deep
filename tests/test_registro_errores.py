@@ -203,6 +203,21 @@ class CerrarTest(unittest.TestCase):
         self.assertIn('dc.bloque = ANY(%s)', sql)
         self.assertEqual(data, ('resuelto', ej.id, ['objeto', 'cuantia']))
 
+    def test_resolver_procedimientos(self):
+        db = DbFalsa(devolver=[(1,), (2,), (3,)])
+        ej = Ejecucion(db, 'sugerirProcedimiento')
+        self.assertEqual(ej.resolver_procedimientos(), 3)
+        (sql, data), = db.sentencias
+        self.assertIn("e.estado = 'pendiente'", sql)
+        self.assertIn("e.etapa = 'procedimiento'", sql)
+        # una sugerencia anterior al error (reclasificación fallida) no lo cierra
+        self.assertIn('p.updated_at > e.created_at', sql)
+        self.assertEqual(data, ('resuelto', ej.id))
+
+    def test_procedimiento_no_es_reprocesable(self):
+        # reprocesarErrores.py selecciona solo ETAPAS_REPROCESABLES (y 'documento')
+        self.assertNotIn('procedimiento', registro_errores.ETAPAS_REPROCESABLES)
+
     def test_resumen_no_es_reprocesable(self):
         self.assertNotIn('resumen', registro_errores.ETAPAS_REPROCESABLES)
 

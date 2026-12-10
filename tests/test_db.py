@@ -107,6 +107,33 @@ class ConexionesTest(unittest.TestCase):
         _, connect = self._conectar(db_mod.conectar, {**_ENTORNO, "DB_SSLMODE": "disable"})
         self.assertEqual(connect.call_args.kwargs["sslmode"], "disable")
 
+    def test_plataforma_con_su_prefijo_y_solo_lectura(self):
+        entorno = {**_ENTORNO, "PLATAFORMA_DB_NAME": "idr", "PLATAFORMA_DB_USER": "lector",
+                   "PLATAFORMA_DB_PASSWORD": "x", "PLATAFORMA_DB_HOST": "ph",
+                   "PLATAFORMA_DB_PORT": "6543", "PLATAFORMA_DB_SSLMODE": "require"}
+        db, connect = self._conectar(db_mod.conectar_plataforma, entorno)
+        self.assertIsInstance(db, Database)
+        kwargs = connect.call_args.kwargs
+        self.assertEqual((kwargs["dbname"], kwargs["user"], kwargs["password"], kwargs["host"],
+                          kwargs["port"], kwargs["sslmode"]),
+                         ("idr", "lector", "x", "ph", 6543, "require"))
+        connect.return_value.set_session.assert_called_once_with(readonly=True, autocommit=True)
+
+    def test_plataforma_no_usa_las_variables_de_la_ingesta(self):
+        _, connect = self._conectar(db_mod.conectar_plataforma,
+                                    {**_ENTORNO, "PLATAFORMA_DB_NAME": "idr"})
+        kwargs = connect.call_args.kwargs
+        self.assertEqual((kwargs["dbname"], kwargs["user"], kwargs["host"], kwargs["port"]),
+                         ("idr", "postgres", "localhost", 5432))
+        self.assertIsNone(kwargs["password"])
+
+    def test_plataforma_sin_nombre_no_conecta(self):
+        with mock.patch.dict(db_mod.os.environ, _ENTORNO, clear=True), \
+             mock.patch.object(db_mod.psycopg2, "connect") as connect:
+            with self.assertRaises(ValueError):
+                db_mod.conectar_plataforma()
+        connect.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

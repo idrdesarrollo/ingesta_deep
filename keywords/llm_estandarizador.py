@@ -6,6 +6,10 @@
   `response_format` json_schema estricto. Devuelve el contenido y el consumo;
   lanza `ErrorHTTP` o las excepciones de `requests`. Cada llamador decide sus
   reintentos y qué es un fallo.
+- `decision()`: UNA petición a la Decisions API de OpenRouter (modelos de
+  decisión como typesafe/jev-1.13; keywords/procedimientos.py). Devuelve las
+  respuestas tipadas y el consumo, con la misma regla de errores que
+  `peticion()`.
 - `construir_mensajes()`: prompt versionado (`prompts/estandarizacion_vN.md`)
   con los hechos BDNS y el documento en bloques separados.
 - `estandarizar()`: `peticion()` con validación Pydantic y un reintento;
@@ -32,6 +36,8 @@ from keywords.ficha_estandarizada import esquema_estricto, ficha_vacia, validar_
 RAIZ = Path(__file__).resolve().parent.parent
 VERSION_PROMPT = "estandarizacion_v2"
 TIMEOUT_S = 120
+# Decisions API: otra ruta y otra versión que la de chat (LLM_BASE_URL, /api/v1).
+URL_DECISIONES = "https://openrouter.ai/api/alpha/decisions"
 INTENTOS = 2
 
 PROVEEDORES = ("openrouter", "simulado")
@@ -201,15 +207,39 @@ def peticion(config: Config, mensajes: list[dict], nombre_esquema: str, esquema:
     resp = requests.post(f"{config.base_url}/chat/completions",
                          json=cuerpo, headers=cabeceras, timeout=timeout)
     if resp.status_code >= 400:
-        texto = resp.text[:300]
-        raise ErrorHTTP(resp.status_code,
-                        texto.replace(config.api_key, "***") if config.api_key else texto)
+        raise _error_http(config, resp)
     datos = resp.json()
     eleccion = datos["choices"][0]
     contenido = eleccion["message"].get("content")
     if not contenido:
         raise ValueError(f"respuesta sin contenido (finish_reason={eleccion.get('finish_reason')!r})")
     return _sin_vallas(contenido), datos.get("usage") or {}
+
+
+def _error_http(config: Config, resp) -> ErrorHTTP:
+    texto = resp.text[:300]
+    return ErrorHTTP(resp.status_code,
+                     texto.replace(config.api_key, "***") if config.api_key else texto)
+
+
+def decision(config: Config, modelo: str, state, preguntas: dict,
+             timeout: int = TIMEOUT_S) -> tuple[dict, dict]:
+    """(`answers`, `usage`) de una petición a la Decisions API: `state` es lo
+    que se evalúa (texto u objeto JSON) y `preguntas` el mapa clave →
+    {type, instructions, criteria}. ErrorHTTP si la respuesta es >= 400;
+    ValueError si llega sin `answers`; las excepciones de red de `requests` se
+    propagan. Validar cada respuesta (refusal, tipo) es cosa del llamador."""
+    cuerpo = {"model": modelo, "state": state, "questions": preguntas}
+    cabeceras = {"Authorization": f"Bearer {config.api_key}",
+                 "Content-Type": "application/json"}
+    resp = requests.post(URL_DECISIONES, json=cuerpo, headers=cabeceras, timeout=timeout)
+    if resp.status_code >= 400:
+        raise _error_http(config, resp)
+    datos = resp.json()
+    answers = datos.get("answers")
+    if not isinstance(answers, dict):
+        raise ValueError("respuesta de decisión sin 'answers'")
+    return answers, datos.get("usage") or {}
 
 
 def _openrouter(config: Config, mensajes: list[dict]) -> ResultadoLLM:

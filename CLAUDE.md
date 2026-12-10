@@ -131,6 +131,52 @@ activado el 2026-11-17 con el visto bueno del usuario.
   Si cambia el prompt o `entrada()`, subir `VERSION_PROMPT` en
   `keywords/resumen.py`.
 
+## Sugerencia de procedimiento (Jev, catálogo de la plataforma)
+`sugerirProcedimiento.py` guarda en `convocatoria_procedimiento` (migración
+018, una fila por convocatoria) el % de encaje de cada convocatoria NO cerrada
+con los procedimientos de la plataforma IDR. Hoy el consultor los fija a mano en
+`convocatoria_plataforma.procedimiento_id`; la plataforma lee esta base y podrá
+sugerirlo. Decisiones del usuario (2026-12-09): LLM y no reglas, porque IDR va a
+enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
+(no copiado aquí).
+- Catálogo: base de la plataforma (`PLATAFORMA_DB_*`,
+  `db.conectar_plataforma()`, sesión de SOLO LECTURA; el robot nunca escribe
+  allí). Procedimientos de `subvenciones` no archivados con sus fases
+  (`procedimientos.SQL_CATALOGO`); los de `fiscalidad` no tienen convocatoria.
+  El detalle de cada opción lo pone la plataforma: no meter en el código
+  nombres de procedimientos, órganos ni palabras clave.
+- Modelo: `typesafe/jev-1.13` (constante `procedimientos.MODELO`). NO es de
+  chat: Decisions API de OpenRouter (`POST /api/alpha/decisions`,
+  `llm_estandarizador.decision()`, misma `OPENROUTER_API_KEY`), una pregunta
+  `choice` con los uuid de los procedimientos como claves. Devuelve
+  `probabilities` (suman 1: encaje relativo) y `confidence`, que no se usa: la
+  confianza guardada es la probabilidad del elegido. ~0,00004-0,0002 $ por
+  convocatoria.
+- Entrada (`procedimientos.estado()`): `resumen.datos_bdns()` (sin el estado de
+  vigencia), título/resumen/objetivo del resumen y los fragmentos de
+  `resumen.seleccion()`. La consulta de fragmentos y el reparto en hilos se
+  importan de `resumirConvocatorias.py`.
+- Huella (`procedimientos.huella()`): sha256 de todo lo que ve el modelo. Las no
+  cerradas se reclasifican solas si cambia la convocatoria, su resumen, sus
+  fragmentos, el catálogo, las instrucciones, el modelo o `VERSION`. Si cambian
+  `INSTRUCCIONES`, `criterios()` o `estado()`, subir `VERSION`. Las cerradas
+  conservan su última sugerencia. Pasadas `nuevas` y `cambios`; `--limite`
+  cuenta las dos; `--codigo` fuerza una (también cerrada).
+- Fallos: plataforma sin conexión o < 2 procedimientos → `[AVISO]` y código 0;
+  falta configuración (`PLATAFORMA_DB_NAME`, clave, `LLM_PROVEEDOR=simulado`) →
+  código 2; OpenRouter igual que el resumen (aviso 0, clave/crédito 1); otro
+  error de PostgreSQL al leer el catálogo (permisos) → código 1. Fallo de una
+  convocatoria (respuesta no válida, `refusal`) → etapa `'procedimiento'`,
+  tope de 3 pendientes; `Ejecucion.resolver_procedimientos()` cierra los que
+  tienen sugerencia guardada DESPUÉS del error. No reprocesable.
+- `--ensayo CSV`: base de ingesta en solo lectura, una columna por
+  procedimiento; llama a Jev (coste mínimo).
+- Paso 9/10 de `ejecutar_ingesta.bat` (`LIMITE_PROCEDIMIENTOS`, 2000), después
+  del resumen; activado el 2026-12-09, tras la primera pasada (1.471
+  convocatorias, 0,22 $, sin errores). La base de la plataforma está en un
+  servidor remoto que a veces corta la conexión: ese día el paso avisa y no
+  clasifica nada.
+
 ## Stack
 - Python >= 3.10 (verificado con 3.13) en entorno virtual `.venv`
   (`requirements.txt`). SO: Windows. Sin Robocorp: cada tarea es un script
@@ -154,7 +200,8 @@ activado el 2026-11-17 con el visto bueno del usuario.
   `Recientes`).
 - `keywords/db.py` — conexión PostgreSQL (psycopg2, autocommit, filas
   `DictRow` accesibles por índice y por nombre). Sustituye a `RPA.Database`
-  con la misma semántica; carga `.env`.
+  con la misma semántica; carga `.env`. `conectar_plataforma()`: la base de la
+  plataforma IDR (`PLATAFORMA_DB_*`), en sesión de solo lectura.
 - `keywords/listar_convocatorias.py` — cliente de la API del BDNS.
 - `updateInfo.py` — revisión en BDNS de las ya guardadas, por cadencia según
   `estado_vigencia` y `revisada_at` (migración 017; `datBBDD._SQL_GRUPO`):
@@ -240,14 +287,19 @@ activado el 2026-11-17 con el visto bueno del usuario.
   llamada al LLM del título, resumen y objetivo (OpenRouter vía
   `keywords/llm_estandarizador.py`; no usa Ollama).
 - `keywords/llm_estandarizador.py` — cliente OpenRouter del robot
-  (`cargar_config()`, `peticion()`), compartido por la estandarización y el
-  resumen.
+  (`cargar_config()`, `peticion()` de chat y `decision()` de la Decisions
+  API), compartido por la estandarización, el resumen y la sugerencia de
+  procedimiento.
 - `resumirConvocatorias.py` — título y resumen de las convocatorias nuevas
   (ver "Título y resumen de convocatorias").
-- `ejecutar_ingesta.bat` — proceso completo en 9 pasos, en orden:
+- `keywords/procedimientos.py` — modelo, versión, instrucciones, catálogo,
+  entrada, huella y validación de la sugerencia de procedimiento.
+- `sugerirProcedimiento.py` — % de encaje con los procedimientos de la
+  plataforma (ver "Sugerencia de procedimiento").
+- `ejecutar_ingesta.bat` — proceso completo en 10 pasos, en orden:
   convRecientes, reprocesarErrores, updateInfo, updateConvoca,
   resolverHistorial, ingesta docker, clasificarBloques, resumirConvocatorias,
-  estandarización. `reprocesarErrores` y `updateInfo` van justo después de la
+  sugerirProcedimiento, estandarización. `reprocesarErrores` y `updateInfo` van justo después de la
   carga para que lo reprocesado y lo revisado pase por los pasos siguientes
   (`LIMITE_REPROCESO`, 200; `LIMITE_REVISION`, 2000); `updateInfo` antes de
   `updateConvoca` para que las fechas nuevas entren en el recálculo de
@@ -321,7 +373,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011, 012, 013, 014, 015, 016 y 017, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017 y 018, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con

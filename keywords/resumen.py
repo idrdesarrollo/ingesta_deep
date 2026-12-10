@@ -217,20 +217,30 @@ def seleccion(fragmentos=()) -> list:
     return vistos
 
 
-def entrada(meta: dict, fragmentos=()) -> str:
-    """Mensaje de usuario: metadatos no vacíos y los fragmentos numerados."""
-    lineas = ["DATOS DE BDNS"]
+def datos_bdns(meta: dict) -> dict:
+    """{etiqueta: valor} de los metadatos de BDNS no vacíos, ya formateados y
+    en este orden: CAMPOS, plazo y LISTAS. Una fecha de plazo `calculada` va
+    como su texto original (_extremo). La usan entrada() y la sugerencia de
+    procedimiento (keywords/procedimientos.py), que ven así los mismos datos."""
+    datos = {}
     for clave, etiqueta in CAMPOS:
         valor = _organo(meta.get(clave)) if clave == "organo" else _valor(meta.get(clave))
         if valor:
-            lineas.append(f"- {etiqueta}: {valor}")
+            datos[etiqueta] = valor
     plazo = _plazo(meta)
     if plazo:
-        lineas.append(f"- Plazo de solicitud: {plazo}")
+        datos["Plazo de solicitud"] = plazo
     for clave, etiqueta in LISTAS:
         nombres = [_limpio(n) for n in (meta.get(clave) or ()) if _limpio(n)]
         if nombres:
-            lineas.append(f"- {etiqueta}: {'; '.join(nombres)}")
+            datos[etiqueta] = "; ".join(nombres)
+    return datos
+
+
+def entrada(meta: dict, fragmentos=()) -> str:
+    """Mensaje de usuario: metadatos no vacíos y los fragmentos numerados."""
+    lineas = ["DATOS DE BDNS"]
+    lineas += [f"- {etiqueta}: {valor}" for etiqueta, valor in datos_bdns(meta).items()]
 
     vistos = seleccion(fragmentos)
     if not vistos:

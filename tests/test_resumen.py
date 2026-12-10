@@ -96,6 +96,25 @@ class EntradaTest(unittest.TestCase):
         self.assertIn("el objetivo, a partir del título oficial y la finalidad", resumen.entrada(meta()))
 
 
+class DatosBdnsTest(unittest.TestCase):
+    def test_orden_formato_y_sin_vacios(self):
+        datos = resumen.datos_bdns(meta(organo="LOCAL > OLLERIA, L' > AYUNTAMIENTO DE OLLERIA, L'"))
+        self.assertEqual(list(datos), [
+            "Título oficial", "Órgano convocante", "Finalidad",
+            "Presupuesto total de la convocatoria", "Estado", "Plazo de solicitud",
+            "Tipo de beneficiario (categoría genérica de BDNS)", "Regiones"])
+        self.assertEqual(datos["Órgano convocante"],
+                         "LOCAL > L'OLLERIA > AYUNTAMIENTO DE L'OLLERIA")
+        self.assertEqual(datos["Presupuesto total de la convocatoria"], "1.500.000 €")
+        self.assertEqual(datos["Plazo de solicitud"], "desde 01/11/2026 hasta 01/12/2026")
+
+    def test_entrada_lista_los_mismos_datos(self):
+        m = meta()
+        texto = resumen.entrada(m)
+        for etiqueta, valor in resumen.datos_bdns(m).items():
+            self.assertIn(f"- {etiqueta}: {valor}", texto)
+
+
 class SeleccionTest(unittest.TestCase):
     def test_tope_por_bloque_y_sin_numerar_lo_que_no_cabe(self):
         media = "x" * (resumen.MAX_TEXTO_BLOQUE - 100)

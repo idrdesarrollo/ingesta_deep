@@ -204,6 +204,20 @@ class Ejecucion:
               RETURNING e.id''',
             ('resuelto', self.id, list(bloques)))
 
+    def resolver_procedimientos(self) -> int:
+        """sugerirProcedimiento.py: los pendientes de 'procedimiento' cuya
+        convocatoria tiene una sugerencia guardada DESPUÉS del error. Que tenga
+        alguna no basta: un fallo al reclasificar una que ya tenía sugerencia
+        se cerraría solo y nunca llegaría al tope de intentos."""
+        return self._cerrar(
+            _SQL_CERRAR + '''
+              AND e.etapa = 'procedimiento'
+              AND EXISTS (SELECT 1 FROM convocatoria_procedimiento p
+                          WHERE p.convocatoria_id = e.convocatoria_id
+                            AND p.updated_at > e.created_at)
+              RETURNING e.id''',
+            ('resuelto', self.id))
+
     def _cerrar(self, sql: str, data: tuple) -> int:
         """Devuelve cuántos errores cerró (0 si el UPDATE falla: nunca lanza)."""
         try:
