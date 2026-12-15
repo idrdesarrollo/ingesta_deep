@@ -109,7 +109,8 @@ call :inicio "8/9 resumirConvocatorias"
 
 rem RETIRADO (2026-12-14): la plataforma IDR asigna el procedimiento al hacer el matching.
 rem Paso comentado, no borrado; para volver a activarlo, quitar los rem de estas dos líneas
-rem y de LIMITE_PROCEDIMIENTOS (necesita PLATAFORMA_DB_* en .env) y renumerar los pasos.
+rem y de LIMITE_PROCEDIMIENTOS (necesita PLATAFORMA_DB_* en .env), renumerar los pasos y
+rem volver a aplicar la migración 018 (la 019 quitó la tabla convocatoria_procedimiento).
 rem call :inicio "9/10 sugerirProcedimiento"
 rem "%PYTHON%" sugerirProcedimiento.py --limite %LIMITE_PROCEDIMIENTOS% || goto :fallo
 

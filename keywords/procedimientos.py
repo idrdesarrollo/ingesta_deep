@@ -2,8 +2,8 @@
 
 RETIRADO (2026-12-14): la plataforma IDR asigna el procedimiento al hacer el
 matching. Este código se conserva sin borrar, pero ya no se ejecuta: su paso
-de ejecutar_ingesta.bat está comentado. La tabla convocatoria_procedimiento
-queda con la última sugerencia de cada convocatoria y no se actualiza.
+de ejecutar_ingesta.bat está comentado. La migración 019 quita la tabla
+convocatoria_procedimiento: para reactivarlo, volver a aplicar la 018.
 
 Lo usa sugerirProcedimiento.py (migración 018: tabla convocatoria_procedimiento).
 El modelo, la versión, las instrucciones, la consulta del catálogo y la huella

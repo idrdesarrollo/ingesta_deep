@@ -135,8 +135,9 @@ activado el 2026-11-17 con el visto bueno del usuario.
 **Retirada el 2026-12-14 (decisión del usuario): la plataforma IDR asigna el
 procedimiento al hacer el matching.** El código se conserva sin borrar, pero no
 se ejecuta: su paso de `ejecutar_ingesta.bat` está comentado (`rem`). La tabla
-`convocatoria_procedimiento` sigue en la base con la última sugerencia y ya no
-se actualiza (quitarla sería una migración nueva, que no está hecha). No volver a
+`convocatoria_procedimiento` la quita la migración 019 (para reactivar el
+código habría que volver a aplicar la 018; el valor `'procedimiento'` sigue
+permitido en la etapa de `errores_procesamiento`). No volver a
 activarla ni añadir aquí nada de asignación de procedimientos sin decidirlo
 antes. Lo que sigue describe cómo funcionaba.
 
@@ -383,7 +384,7 @@ y la fragilidad de matching que esto resolvió.
 - Migraciones en `migrations/NNN_descripcion.sql`: numeradas, con cabecera de
   comentario, `BEGIN;`…`COMMIT;` y un `DO $$` de verificación al final.
 - `schema_init.sql` refleja el estado FINAL del esquema (ya incluye 003, 006,
-  007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017 y 018, y la DDL completa de `documento_chunks`). Si se
+  007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018 y 019, y la DDL completa de `documento_chunks`). Si se
   añade una migración, actualizar también `schema_init.sql`.
 - El texto está en español; el FTS usa la configuración `spanish`.
 - Embeddings siempre normalizados (`normalize_embeddings=True`) y con

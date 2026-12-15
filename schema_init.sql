@@ -2,7 +2,7 @@
 -- Océano Azul — Esquema PostgreSQL completo
 -- Ejecutar con: psql -U postgres -d oceano_azul -f schema_init.sql
 -- Requiere PostgreSQL 15+ con extensiones pgvector y uuid-ossp
--- Estado final del esquema: incluye las migraciones 003, 006 a 018.
+-- Estado final del esquema: incluye las migraciones 003, 006 a 019.
 -- =============================================================================
 
 -- Crear base de datos (ejecutar como superusuario si no existe):
@@ -401,33 +401,6 @@ CREATE INDEX IF NOT EXISTS idx_conv_estand_versiones
     ON convocatoria_estandarizacion (schema_version, version_prompt);
 
 -- =============================================================================
--- 8b2. convocatoria_procedimiento — Sugerencia de procedimiento de la
---      plataforma IDR por convocatoria: probabilidad de cada procedimiento
---      (suman 1), el más probable y su confianza. La escribe solo
---      sugerirProcedimiento.py (typesafe/jev-1.13, OpenRouter). Ids de la
---      base de la plataforma, sin FK. Añadido por migrations/018. Mantener
---      sincronizado.
--- =============================================================================
-CREATE TABLE IF NOT EXISTS convocatoria_procedimiento (
-    convocatoria_id   BIGINT PRIMARY KEY
-                          REFERENCES convocatorias(id) ON DELETE CASCADE,
-    procedimiento_id  UUID NOT NULL,
-    confianza         NUMERIC(5, 4) NOT NULL
-                          CONSTRAINT convocatoria_procedimiento_confianza_check
-                          CHECK (confianza BETWEEN 0 AND 1),
-    probabilidades    JSONB NOT NULL,       -- {"<uuid>": probabilidad, ...}
-    huella            TEXT NOT NULL,        -- sha256 de la entrada del modelo
-    version           TEXT NOT NULL,
-    tokens_entrada    INTEGER,
-    coste             NUMERIC(12, 6),
-    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_conv_proc_procedimiento
-    ON convocatoria_procedimiento (procedimiento_id);
-
--- =============================================================================
 -- 8c. errores_procesamiento — Una fila por error del robot (ingesta,
 --     persistencia, scoring, embedding, cierre, historial V9 y documentos).
 --     La escribe keywords/registro_errores.py y la consume
@@ -446,7 +419,7 @@ CREATE TABLE IF NOT EXISTS errores_procesamiento (
                                                 'documento', 'bloque', 'resumen',
                                                 'objetivo', 'anuncio', 'procedimiento')),
                                -- 'bloque': 012 · 'resumen': 013 · 'objetivo': 016 · 'anuncio': 017
-                               -- 'procedimiento': 018
+                               -- 'procedimiento': 018 (sin uso desde 019, se deja)
     codigo_bdns            TEXT,
     convocatoria_id        BIGINT REFERENCES convocatorias(id) ON DELETE SET NULL,
     documento_id           INTEGER,
@@ -530,8 +503,7 @@ BEGIN
       AND table_name IN (
           'organos', 'catalogo_items', 'convocatorias', 'documentos',
           'scoring_results', 'feedback', 'scoring_config', 'learning_runs',
-          'historial_cache', 'convocatoria_estandarizacion', 'errores_procesamiento',
-          'convocatoria_procedimiento'
+          'historial_cache', 'convocatoria_estandarizacion', 'errores_procesamiento'
       );
 
     SELECT COUNT(*) INTO v_indices
@@ -540,13 +512,12 @@ BEGIN
       AND tablename IN (
           'organos', 'catalogo_items', 'convocatorias', 'documentos',
           'scoring_results', 'scoring_config', 'historial_cache',
-          'convocatoria_estandarizacion', 'errores_procesamiento',
-          'convocatoria_procedimiento'
+          'convocatoria_estandarizacion', 'errores_procesamiento'
       );
 
     RAISE NOTICE '==============================================';
     RAISE NOTICE 'Esquema Océano Azul inicializado correctamente';
-    RAISE NOTICE 'Tablas creadas : %/12', v_tablas;
+    RAISE NOTICE 'Tablas creadas : %/11', v_tablas;
     RAISE NOTICE 'Índices creados: %', v_indices;
     RAISE NOTICE '==============================================';
 END;
