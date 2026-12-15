@@ -23,8 +23,8 @@ def traer_convocatorias(params, ejecucion):
         _registrar(ejecucion, e, params, None)
         return list_convotorias
 
-    # Navegar por todas las paginas
-    for Page_ in range(0, pages + 1):
+    # Páginas 0 .. totalPages-1 (BDNS numera desde 0).
+    for Page_ in range(pages):
         params['page'] = Page_
         data = _pedir_pagina(params, Page_, ejecucion)
         if data is None:
