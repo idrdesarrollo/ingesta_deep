@@ -264,11 +264,30 @@ def consulta_seleccion(max_docs=MAX_DOCS):
     return sql, tuple(params)
 
 
+MIN_PALABRAS = 0.3      # proporción mínima de palabras reales para dar el texto por bueno
+_PUNTUACION = ".,;:()¿?¡!\"«»'’[]-–/"
+_PALABRA_RE = re.compile(r"^[^\W\d_]{2,}$")
+
+
+def legible(texto: str) -> bool:
+    """¿Es texto o basura? Un PDF con fuentes sin mapa Unicode da caracteres
+    sin sentido (`;0?CI=XYg_…`) en vez de palabras: hay que leerlo con OCR.
+    Medido sobre 4.938 documentos: los ilegibles tienen < 14 % de palabras
+    (de 2+ letras, sin cifras) y los buenos > 40 %, también los de tablas."""
+    tokens = [t.strip(_PUNTUACION) for t in texto.split()]
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return False
+    palabras = sum(1 for t in tokens if _PALABRA_RE.match(t))
+    return palabras / len(tokens) >= MIN_PALABRAS
+
+
 def obtener_texto(url: str) -> str:
-    """Descarga el PDF y extrae su texto (OCR si parece escaneado)."""
+    """Descarga el PDF y extrae su texto; OCR si parece escaneado (casi sin
+    texto) o si el texto extraído no es legible."""
     pdf = descargar_pdf(url)
     texto = extraer_texto(pdf)
-    if len(texto.strip()) < 200:                        # parece escaneado -> OCR
+    if len(texto.strip()) < 200 or not legible(texto):
         texto = intentar_ocr(pdf)
     return texto
 

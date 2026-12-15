@@ -144,6 +144,40 @@ class SeleccionTest(unittest.TestCase):
             self.assertNotIn(modulo, sys.modules.get('ingest_documentos').__dict__)
 
 
+# Lo que da PyMuPDF con un PDF de fuentes sin mapa Unicode (documento 75123,
+# convocatoria 944486): 22.000 caracteres sin una palabra.
+ILEGIBLE = ("%9:(31,3/ / 7;<=>?@ABC/DEDFGDEDH./I;/>%/@=C<;J;7K%/I;/%07A@?>L?7%./0%C%I;7K%./"
+            "5?CI=/ 7?7%>/M/5;IA=/%5NA;CL;./O=7/>%/P?;/<;/O?N>A@%/>%/@=CQ=@%L=7A%/ORN>A@%/ ") * 10
+
+
+class TextoLegibleTest(unittest.TestCase):
+    def obtener(self, extraido):
+        ocr = mock.Mock(return_value=TEXTO)
+        with mock.patch.object(ingest, 'descargar_pdf', return_value=b'%PDF'), \
+             mock.patch.object(ingest, 'extraer_texto', return_value=extraido), \
+             mock.patch.object(ingest, 'intentar_ocr', ocr):
+            return ingest.obtener_texto('https://bdns/doc/1'), ocr
+
+    def test_texto_ilegible_pasa_a_ocr(self):
+        texto, ocr = self.obtener(ILEGIBLE)
+        self.assertFalse(ingest.legible(ILEGIBLE))
+        ocr.assert_called_once_with(b'%PDF')
+        self.assertEqual(texto, TEXTO)
+
+    def test_texto_legible_no_pasa_a_ocr(self):
+        texto, ocr = self.obtener(TEXTO)
+        ocr.assert_not_called()
+        self.assertEqual(texto, TEXTO)
+
+    def test_tablas_de_cifras_son_legibles(self):
+        tabla = "Anualidad 2027: 150.000,00 € | Aplicación 12.345.678 | Línea 3 " * 20
+        self.assertTrue(ingest.legible(tabla))
+
+    def test_casi_sin_texto_sigue_pasando_a_ocr(self):
+        _, ocr = self.obtener("Página 1")
+        ocr.assert_called_once()
+
+
 CUERPO = "Texto de las bases reguladoras de la convocatoria. " * 4    # ~200 caracteres
 
 
