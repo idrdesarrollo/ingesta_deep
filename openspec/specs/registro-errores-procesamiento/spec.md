@@ -8,7 +8,7 @@ Dejar constancia en la base de datos de cada error que ocurre al traer, guardar,
 
 ### Requirement: Registro de cada error
 Cada error de las etapas cubiertas SHALL guardarse como una fila nueva en la tabla `errores_procesamiento`, con:
-- `etapa`: una de `listado`, `descarga`, `upsert`, `scoring`, `embedding`, `cierre`, `historial_v9`, `documento`, `bloque`, `resumen` u `objetivo`;
+- `etapa`: una de `listado`, `descarga`, `upsert`, `anuncio`, `scoring`, `embedding`, `cierre`, `historial_v9`, `documento`, `bloque`, `resumen`, `objetivo` o `procedimiento` (este último, de la sugerencia de procedimiento, retirada el 2026-12-14: sigue permitido en la base, pero ninguna tarea lo registra);
 - `tarea`: el script que lo produjo (por ejemplo `convocatoriasFecha`, `updateInfo`, `reprocesarErrores`, `ingest_documentos`, `clasificarBloques`, `resumirConvocatorias`);
 - `ejecucion_id`: identificador de la ejecución, igual para todos los errores de una misma ejecución de una tarea;
 - `codigo_bdns` y `convocatoria_id` cuando el error es de una convocatoria concreta (`convocatoria_id` vacío si la convocatoria aún no existe en la base de datos);
@@ -22,6 +22,10 @@ Cada error SHALL generar su propia fila: los errores repetidos de una misma conv
 #### Scenario: Error en el UPSERT
 - **WHEN** el UPSERT de la convocatoria `123456` lanza un error de PostgreSQL durante `convocatoriasFecha.py`
 - **THEN** existe una fila con `etapa = 'upsert'`, `tarea = 'convocatoriasFecha'`, `codigo_bdns = '123456'`, `estado = 'pendiente'`, la clase de la excepción, su mensaje y su traza
+
+#### Scenario: Error al guardar los anuncios
+- **WHEN** los anuncios de la convocatoria `123456` no se pueden guardar durante `updateInfo.py`
+- **THEN** existe una fila con `etapa = 'anuncio'`, `tarea = 'updateInfo'`, `codigo_bdns = '123456'`, su `convocatoria_id` y `estado = 'pendiente'`
 
 #### Scenario: Errores repetidos
 - **WHEN** la misma convocatoria falla en la descarga en dos ejecuciones distintas
@@ -144,11 +148,11 @@ Cada vez que una convocatoria se re-guarda con un detalle canónico de BDNS, los
 - **THEN** se borran sus 2 documentos
 
 ### Requirement: Resolución de errores
-Los errores pendientes de una convocatoria en las etapas reprocesables (`descarga`, `upsert`, `scoring` y `embedding`) SHALL cerrarse, con la fecha y el `ejecucion_id` que los cerró, cuando esa convocatoria se procese después en cualquier tarea de carga o en el reproceso:
+Los errores pendientes de una convocatoria en las etapas reprocesables (`descarga`, `upsert`, `anuncio`, `scoring` y `embedding`) SHALL cerrarse, con la fecha y el `ejecucion_id` que los cerró, cuando esa convocatoria se procese después en cualquier tarea de carga o en el reproceso:
 - con resultado `ok`, pasan a `estado = 'resuelto'`;
 - con resultado `no_existe` o `no_canonica`, pasan a `estado = 'descartado'`, porque ya no hay nada que reprocesar. También pasan a `descartado` los errores `documento` de esa convocatoria.
 
-Los errores de `listado`, `cierre` e `historial_v9` MUST NOT cerrarse por esta vía. Los errores `documento` MUST NOT pasar a `resuelto` por esta vía: solo los cierra la ingesta al procesar el documento, o el borrado del documento.
+Los errores de `listado`, `cierre`, `historial_v9`, `bloque`, `resumen` y `objetivo` MUST NOT cerrarse por esta vía. Los errores `documento` MUST NOT pasar a `resuelto` por esta vía: solo los cierra la ingesta al procesar el documento, o el borrado del documento.
 
 #### Scenario: Re-guardar no arregla el documento
 - **WHEN** una convocatoria con un error pendiente en un documento que BDNS sigue listando se procesa con resultado `ok`
@@ -157,6 +161,10 @@ Los errores de `listado`, `cierre` e `historial_v9` MUST NOT cerrarse por esta v
 #### Scenario: La carga diaria arregla una convocatoria
 - **WHEN** una convocatoria con un error pendiente de `upsert` se procesa con resultado `ok` en `convocatoriasFecha.py`
 - **THEN** su error pasa a `resuelto` con el `ejecucion_id` de esa ejecución
+
+#### Scenario: La revisión arregla los anuncios
+- **WHEN** una convocatoria con un error pendiente de `anuncio` se revisa con resultado `ok`
+- **THEN** su error pasa a `resuelto`
 
 #### Scenario: La convocatoria desaparece de BDNS
 - **WHEN** una convocatoria con un error pendiente de `descarga` se procesa después y BDNS responde 204
@@ -167,7 +175,7 @@ Los errores de `listado`, `cierre` e `historial_v9` MUST NOT cerrarse por esta v
 - **THEN** el error anterior sigue `pendiente` y se añade una fila nueva
 
 ### Requirement: Reproceso de convocatorias con errores
-`python reprocesarErrores.py` SHALL seleccionar las convocatorias distintas (`codigo_bdns`) con errores pendientes en etapas reprocesables (`descarga`, `upsert`, `scoring`, `embedding`), o con errores `documento` pendientes en documentos que no han llegado al tope de 3. Por cada una SHALL volver a pedirla a BDNS y guardarla, puntuarla y calcular su embedding como hace la carga, aunque la convocatoria ya exista. Con resultado `ok`, sus errores de etapas reprocesables SHALL resolverse.
+`python reprocesarErrores.py` SHALL seleccionar las convocatorias distintas (`codigo_bdns`) con errores pendientes en etapas reprocesables (`descarga`, `upsert`, `anuncio`, `scoring`, `embedding`), o con errores `documento` pendientes en documentos que no han llegado al tope de 3. Por cada una SHALL volver a pedirla a BDNS y procesarla como hace la carga, aunque la convocatoria ya exista. Eso incluye el atajo de las convocatorias sin cambios en BDNS; una convocatoria cuyo UPSERT se hizo y que falló después no tiene huella, así que se procesa por completo. Con resultado `ok`, sus errores de etapas reprocesables SHALL resolverse.
 
 Antes de llamar a BDNS, el reproceso SHALL:
 - pasar a `descartado` los errores `documento` pendientes de documentos que ya no existen;
@@ -189,6 +197,10 @@ También SHALL listar, porque no se reprocesan automáticamente:
 
 #### Scenario: Reproceso con éxito
 - **WHEN** una convocatoria tiene un error pendiente de `descarga` y al reprocesarla BDNS responde 200 con tipo canónico
+- **THEN** se procesa como en la carga (por completo, o solo se anota la revisión si su huella no ha cambiado), y su error pasa a `resuelto`
+
+#### Scenario: Reproceso tras un fallo de embedding
+- **WHEN** una convocatoria tiene un error pendiente de `embedding` y BDNS no ha cambiado su detalle
 - **THEN** se guarda, se puntúa y se calcula su embedding, y su error pasa a `resuelto`
 
 #### Scenario: Sigue fallando
@@ -231,13 +243,17 @@ Cada tarea cubierta SHALL imprimir al terminar su `ejecucion_id` y el número de
 - **THEN** la salida incluye su `ejecucion_id` y "5 errores registrados"
 
 ### Requirement: Errores del resumen
-`resumirConvocatorias.py` SHALL registrar un error con `etapa = 'resumen'`, `tarea = 'resumirConvocatorias'`, `convocatoria_id`, `codigo_bdns` y, en `contexto`, el modelo y la versión del resumen, cuando falla el resumen de una convocatoria. Que OpenRouter no responda (red, 429 o 5xx tras reintentar) MUST NOT registrarse como error.
+`resumirConvocatorias.py` SHALL registrar un error con `etapa = 'resumen'`, `tarea = 'resumirConvocatorias'`, `convocatoria_id`, `codigo_bdns` y, en `contexto`, el modelo y la versión del resumen, cuando falla el resumen de una convocatoria, tanto el primero como al rehacerlo porque cambiaron sus datos clave. Que OpenRouter no responda (red, 429 o 5xx tras reintentar) MUST NOT registrarse como error.
 
-Al terminar cada ejecución con escritura, los errores `resumen` pendientes de convocatorias que ya tienen `titulo` SHALL pasar a `resuelto`. Los errores `resumen` MUST NOT cerrarse por ninguna otra vía, y `reprocesarErrores.py` MUST NOT seleccionarlos.
+Al terminar cada ejecución con escritura, los errores `resumen` pendientes de convocatorias que ya tienen `titulo` y cuya huella de datos clave está al día SHALL pasar a `resuelto`. Los errores `resumen` MUST NOT cerrarse por ninguna otra vía, y `reprocesarErrores.py` MUST NOT seleccionarlos.
 
 #### Scenario: Resumen que falla y luego funciona
 - **WHEN** una convocatoria tiene un error `resumen` pendiente y una ejecución posterior la resume
 - **THEN** ese error pasa a `resuelto`
+
+#### Scenario: Falla al rehacer una ya resumida
+- **WHEN** una convocatoria con título cambia de presupuesto y falla al rehacer su resumen
+- **THEN** su error `resumen` sigue `pendiente` al terminar la ejecución
 
 #### Scenario: Reproceso
 - **WHEN** una convocatoria solo tiene errores `resumen` pendientes y se ejecuta `reprocesarErrores.py`
