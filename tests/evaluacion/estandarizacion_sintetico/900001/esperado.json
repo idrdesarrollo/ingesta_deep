@@ -1,0 +1,187 @@
+{
+  "schema_version": "2.0",
+  "fecha_analisis": "2026-10-01",
+  "moneda": "EUR",
+  "id_interno": "AYTO-VILLAREJO-DIGITALIZACION-2026",
+  "codigo_bdns": "900001",
+  "titulo": "Ayudas ficticias a la digitalización de pymes de Villarejo",
+  "organo_convocante": {
+    "nombre": "Ayuntamiento de Villarejo",
+    "tipo_administracion": "entidad_local",
+    "nivel": "local",
+    "organo_gestor": null,
+    "organo_resolutor": null,
+    "cofinanciador": null,
+    "firmante": null
+  },
+  "publicacion_oficial": {
+    "diario": null,
+    "numero": null,
+    "disposicion": null,
+    "fecha_publicacion": null,
+    "fecha_firma": null,
+    "fecha_efectos": null
+  },
+  "ambito_geografico": {
+    "pais": "ES",
+    "ccaa": [
+      {
+        "codigo_ine": "13",
+        "nombre": "Comunidad de Madrid"
+      }
+    ],
+    "provincias": [],
+    "municipios": [],
+    "restriccion": null
+  },
+  "tipo_ayuda": null,
+  "instrumento": "subvencion_dineraria",
+  "sector": [
+    "digitalizacion"
+  ],
+  "sectores_cnae": {
+    "incluidos": [],
+    "excluidos": []
+  },
+  "finalidad": "Desarrollo empresarial",
+  "procedimiento_concesion": {
+    "tipo": "concurrencia_competitiva",
+    "descripcion": null,
+    "organo_seleccion": null,
+    "criterios_valoracion": [],
+    "prorrateo": null
+  },
+  "presupuesto": {
+    "total": 100000.0,
+    "aplicacion_presupuestaria": null,
+    "ejercicios": [],
+    "ampliable": null,
+    "subtopes_globales": []
+  },
+  "cuantia": {
+    "tipo_calculo": "porcentaje_gasto",
+    "importe_minimo_por_beneficiario": null,
+    "importe_maximo_por_beneficiario": 6000.0,
+    "porcentaje_maximo": 80.0,
+    "tramos": [],
+    "exclusiones": [],
+    "notas": null
+  },
+  "lineas": [],
+  "beneficiarios": {
+    "tipo_persona": "ambas",
+    "tipos": [
+      "autonomo",
+      "microempresa",
+      "pequena",
+      "mediana"
+    ],
+    "perfil": null,
+    "categorias": [],
+    "excluidos": []
+  },
+  "criterios_elegibilidad": [
+    {
+      "id": "D1",
+      "campo": "plantilla",
+      "operador": "<=",
+      "valor": 50,
+      "valor_por_miembros": [],
+      "obligatorio": true,
+      "aplica_si": null,
+      "excepcion": null,
+      "fecha_referencia": null,
+      "nota": null,
+      "cita": "con un máximo de 50 empleados"
+    },
+    {
+      "id": "T1",
+      "campo": "ccaa",
+      "operador": "==",
+      "valor": "13",
+      "valor_por_miembros": [],
+      "obligatorio": true,
+      "aplica_si": null,
+      "excepcion": null,
+      "fecha_referencia": null,
+      "nota": null,
+      "cita": "con domicilio fiscal en la Comunidad de Madrid"
+    }
+  ],
+  "unidad_familiar": {
+    "aplica": false,
+    "miembros_computables": [],
+    "fecha_convivencia": null,
+    "calculo_renta": null,
+    "no_computan": []
+  },
+  "gastos": {
+    "subvencionables": [],
+    "no_subvencionables": [],
+    "limites": [],
+    "periodo_elegibilidad": {
+      "inicio": null,
+      "fin": null
+    }
+  },
+  "plazos": {
+    "solicitud_inicio": "2026-10-01",
+    "solicitud_inicio_regla": null,
+    "solicitud_fin": "2026-11-15",
+    "solicitud_fin_regla": null,
+    "subsanacion_dias": null,
+    "subsanacion_tipo_dias": null,
+    "alegaciones_dias": null,
+    "resolucion_max": null,
+    "resolucion_max_regla": null,
+    "silencio": null,
+    "ejecucion_fin": null,
+    "justificacion_fin": null,
+    "justificacion_regla": null,
+    "estado_a_fecha_analisis": "abierta",
+    "dias_restantes_a_fecha_analisis": 45
+  },
+  "presentacion": {
+    "canal": [],
+    "url": null,
+    "lugares": [],
+    "requiere_certificado_electronico": null,
+    "idiomas": [],
+    "solicitudes_por_persona": null
+  },
+  "documentacion": [],
+  "pago": {
+    "modalidad": null,
+    "anticipo": null,
+    "condiciones": null
+  },
+  "justificacion_requerida": [],
+  "compatibilidad": {
+    "regimen": null,
+    "compatible_misma_finalidad": null,
+    "limite": null,
+    "regimen_minimis": null
+  },
+  "obligaciones_post_concesion": [],
+  "incumplimientos_reintegro": [],
+  "fiscalidad": null,
+  "recursos": [],
+  "normativa": [],
+  "publicidad": [],
+  "tags_matching": [],
+  "alertas_calidad": [],
+  "confianza": {
+    "organo_convocante": "alta",
+    "ambito_geografico": "alta",
+    "beneficiarios": "alta",
+    "criterios_elegibilidad": "alta",
+    "unidad_familiar": "alta",
+    "sectores_cnae": "alta",
+    "presupuesto": "alta",
+    "cuantia": "alta",
+    "plazos": "alta",
+    "procedimiento_concesion": "alta",
+    "compatibilidad": "alta",
+    "tramitacion": "alta"
+  }
+}

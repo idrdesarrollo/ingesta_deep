@@ -1,0 +1,209 @@
+{
+  "schema_version": "2.0",
+  "fecha_analisis": "2026-10-01",
+  "moneda": "EUR",
+  "id_interno": "AGENCIA-DESARROLLO-INTERNACIONALIZACION-2026",
+  "codigo_bdns": "900002",
+  "titulo": "Programa ficticio de internacionalización industrial 2026",
+  "organo_convocante": {
+    "nombre": "Agencia ficticia de desarrollo",
+    "tipo_administracion": "organismo_autonomo",
+    "nivel": "autonomico",
+    "organo_gestor": null,
+    "organo_resolutor": null,
+    "cofinanciador": null,
+    "firmante": null
+  },
+  "publicacion_oficial": {
+    "diario": null,
+    "numero": null,
+    "disposicion": null,
+    "fecha_publicacion": null,
+    "fecha_firma": null,
+    "fecha_efectos": null
+  },
+  "ambito_geografico": {
+    "pais": "ES",
+    "ccaa": [
+      {
+        "codigo_ine": "02",
+        "nombre": "Aragón"
+      }
+    ],
+    "provincias": [],
+    "municipios": [],
+    "restriccion": null
+  },
+  "tipo_ayuda": null,
+  "instrumento": "subvencion_dineraria",
+  "sector": [
+    "industria",
+    "internacionalizacion"
+  ],
+  "sectores_cnae": {
+    "incluidos": [],
+    "excluidos": []
+  },
+  "finalidad": "Desarrollo empresarial",
+  "procedimiento_concesion": {
+    "tipo": "concurrencia_competitiva",
+    "descripcion": null,
+    "organo_seleccion": null,
+    "criterios_valoracion": [],
+    "prorrateo": null
+  },
+  "presupuesto": {
+    "total": 2500000.0,
+    "aplicacion_presupuestaria": null,
+    "ejercicios": [],
+    "ampliable": null,
+    "subtopes_globales": []
+  },
+  "cuantia": {
+    "tipo_calculo": "porcentaje_gasto",
+    "importe_minimo_por_beneficiario": null,
+    "importe_maximo_por_beneficiario": 200000.0,
+    "porcentaje_maximo": null,
+    "tramos": [],
+    "exclusiones": [],
+    "notas": null
+  },
+  "lineas": [
+    {
+      "codigo": "A",
+      "descripcion": "Participación en ferias internacionales",
+      "porcentaje": 50.0,
+      "tope_entidad": 10000.0,
+      "condiciones_especiales": null,
+      "minimis": null
+    },
+    {
+      "codigo": "B",
+      "descripcion": "Misiones comerciales",
+      "porcentaje": 70.0,
+      "tope_entidad": null,
+      "condiciones_especiales": "Empresas de nueva creación",
+      "minimis": null
+    }
+  ],
+  "beneficiarios": {
+    "tipo_persona": "juridica",
+    "tipos": [
+      "microempresa",
+      "pequena",
+      "mediana",
+      "gran_empresa"
+    ],
+    "perfil": null,
+    "categorias": [],
+    "excluidos": [
+      "Grandes empresas en la línea de ferias"
+    ]
+  },
+  "criterios_elegibilidad": [
+    {
+      "id": "D1",
+      "campo": "tamano_empresa",
+      "operador": "not_in",
+      "valor": [
+        "gran_empresa"
+      ],
+      "valor_por_miembros": [],
+      "obligatorio": true,
+      "aplica_si": "Línea A (ferias)",
+      "excepcion": null,
+      "fecha_referencia": null,
+      "nota": null,
+      "cita": "quedan excluidas las grandes empresas en la línea de ferias"
+    },
+    {
+      "id": "T1",
+      "campo": "ccaa",
+      "operador": "==",
+      "valor": "02",
+      "valor_por_miembros": [],
+      "obligatorio": true,
+      "aplica_si": null,
+      "excepcion": null,
+      "fecha_referencia": null,
+      "nota": null,
+      "cita": "con establecimiento en Aragón"
+    }
+  ],
+  "unidad_familiar": {
+    "aplica": false,
+    "miembros_computables": [],
+    "fecha_convivencia": null,
+    "calculo_renta": null,
+    "no_computan": []
+  },
+  "gastos": {
+    "subvencionables": [],
+    "no_subvencionables": [],
+    "limites": [],
+    "periodo_elegibilidad": {
+      "inicio": null,
+      "fin": null
+    }
+  },
+  "plazos": {
+    "solicitud_inicio": "2026-10-01",
+    "solicitud_inicio_regla": null,
+    "solicitud_fin": "2026-12-31",
+    "solicitud_fin_regla": null,
+    "subsanacion_dias": null,
+    "subsanacion_tipo_dias": null,
+    "alegaciones_dias": null,
+    "resolucion_max": null,
+    "resolucion_max_regla": null,
+    "silencio": null,
+    "ejecucion_fin": null,
+    "justificacion_fin": null,
+    "justificacion_regla": null,
+    "estado_a_fecha_analisis": "abierta",
+    "dias_restantes_a_fecha_analisis": 91
+  },
+  "presentacion": {
+    "canal": [],
+    "url": null,
+    "lugares": [],
+    "requiere_certificado_electronico": null,
+    "idiomas": [],
+    "solicitudes_por_persona": null
+  },
+  "documentacion": [],
+  "pago": {
+    "modalidad": null,
+    "anticipo": null,
+    "condiciones": null
+  },
+  "justificacion_requerida": [],
+  "compatibilidad": {
+    "regimen": null,
+    "compatible_misma_finalidad": null,
+    "limite": null,
+    "regimen_minimis": null
+  },
+  "obligaciones_post_concesion": [],
+  "incumplimientos_reintegro": [],
+  "fiscalidad": null,
+  "recursos": [],
+  "normativa": [],
+  "publicidad": [],
+  "tags_matching": [],
+  "alertas_calidad": [],
+  "confianza": {
+    "organo_convocante": "alta",
+    "ambito_geografico": "alta",
+    "beneficiarios": "alta",
+    "criterios_elegibilidad": "alta",
+    "unidad_familiar": "alta",
+    "sectores_cnae": "alta",
+    "presupuesto": "alta",
+    "cuantia": "alta",
+    "plazos": "alta",
+    "procedimiento_concesion": "alta",
+    "compatibilidad": "alta",
+    "tramitacion": "alta"
+  }
+}

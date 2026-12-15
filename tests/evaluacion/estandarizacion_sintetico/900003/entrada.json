@@ -1,0 +1,40 @@
+{
+  "fecha_analisis": "2026-10-01",
+  "hechos": {
+    "codigo_bdns": "900003",
+    "descripcion": "Subvenciones ficticias para la contratación indefinida en Valencia",
+    "organo": {
+      "nivel1": "AUTONÓMICA",
+      "nivel2": null,
+      "nivel3": "CONSELLERIA FICTICIA DE EMPLEO"
+    },
+    "regiones": [],
+    "sectores": [],
+    "beneficiarios": [
+      {
+        "codigo": "3",
+        "nombre": "PYME Y PERSONAS FÍSICAS QUE DESARROLLAN ACTIVIDAD ECONÓMICA"
+      }
+    ],
+    "instrumentos": [
+      {
+        "codigo": "1",
+        "nombre": "SUBVENCIÓN Y ENTREGA DINERARIA SIN CONTRAPRESTACIÓN"
+      }
+    ],
+    "finalidad": {
+      "codigo": "11",
+      "nombre": "Desarrollo empresarial"
+    },
+    "reglamento": null,
+    "presupuesto_total": 500000.0,
+    "fecha_inicio_solicitud": "2026-10-01",
+    "fecha_fin_solicitud": "2026-11-30",
+    "text_inicio": null,
+    "text_fin": null
+  },
+  "texto": "=== Documento: Bases contratación.pdf ===\nBase primera. Objeto y régimen. Las ayudas se acogen al Reglamento (UE) 2023/2831 de minimis. Base segunda. Beneficiarios. Empresas y personas autónomas con centro de trabajo en la provincia de Valencia que no hayan recibido más de 300.000 euros en ayudas de minimis en los tres últimos años. Base tercera. Cuantía. Hasta 5.000 euros por contrato indefinido.",
+  "seleccionado": false,
+  "alertas": [],
+  "documentos_usados": []
+}

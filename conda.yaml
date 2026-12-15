@@ -1,0 +1,43 @@
+# For more details on the format and content:
+# https://github.com/robocorp/rcc/blob/master/docs/recipes.md#what-is-in-condayaml
+#
+# Entorno rcc del robot. Las versiones de los paquetes del robot son las de
+# requirements.txt (la lista para entornos fuera de rcc, como el venv con GPU de
+# scripts/backfill_embeddings.py): si cambia una, cambiar también la otra.
+# Las dependencias de la ingesta de documentos (PDF, OCR, torch con CUDA) NO van
+# aquí: viven en docker/requirements-ingesta.txt.
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.10.12                # https://pyreadiness.org/3.10
+  - pip=23.2.1                    # https://pip.pypa.io/en/stable/news
+  - robocorp-truststore=0.8.0     # https://pypi.org/project/robocorp-truststore/
+  - pip:
+    # ── Robocorp (tasks, log, vault, workitems) ─────────────────────────────
+    - robocorp==2.1.2             # https://pypi.org/project/robocorp
+
+    # ── HTTP / API BDNS ─────────────────────────────────────────────────────
+    - requests==2.32.3
+
+    # ── Base de datos (keywords/db.py) ──────────────────────────────────────
+    - psycopg2-binary==2.9.10
+    - pgvector==0.5.0             # solo scripts/backfill_embeddings.py
+    - python-dotenv==1.0.1        # .env opcional (desarrollo local, scripts fuera de rcc)
+
+    # ── Datos ───────────────────────────────────────────────────────────────
+    - pandas==2.2.3
+
+    # ── Estandarización con LLM: esquema de la ficha y validación ───────────
+    - pydantic==2.13.5
+
+    # ── Embeddings BGE-M3 (keywords/embedder.py) ────────────────────────────
+    # Versiones verificadas juntas. Subirlas solo tras probar la carga del modelo.
+    - sentence-transformers==5.6.0
+    - transformers==5.13.1
+    - torch==2.13.0               # build CPU: el robot embebe por lotes pequeños.
+    - tokenizers==0.22.2
+    - huggingface_hub==1.23.0
+    - safetensors==0.8.0
+    - numpy==2.2.6

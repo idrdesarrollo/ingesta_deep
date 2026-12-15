@@ -1,0 +1,44 @@
+{
+  "fecha_analisis": "2026-10-01",
+  "hechos": {
+    "codigo_bdns": "900002",
+    "descripcion": "Programa ficticio de internacionalización industrial 2026",
+    "organo": {
+      "nivel1": "AUTONÓMICA",
+      "nivel2": null,
+      "nivel3": "AGENCIA FICTICIA DE DESARROLLO"
+    },
+    "regiones": [],
+    "sectores": [],
+    "beneficiarios": [
+      {
+        "codigo": "3",
+        "nombre": "PYME Y PERSONAS FÍSICAS QUE DESARROLLAN ACTIVIDAD ECONÓMICA"
+      },
+      {
+        "codigo": "4",
+        "nombre": "GRAN EMPRESA"
+      }
+    ],
+    "instrumentos": [
+      {
+        "codigo": "1",
+        "nombre": "SUBVENCIÓN Y ENTREGA DINERARIA SIN CONTRAPRESTACIÓN"
+      }
+    ],
+    "finalidad": {
+      "codigo": "11",
+      "nombre": "Desarrollo empresarial"
+    },
+    "reglamento": null,
+    "presupuesto_total": 2500000.0,
+    "fecha_inicio_solicitud": "2026-10-01",
+    "fecha_fin_solicitud": "2026-12-31",
+    "text_inicio": null,
+    "text_fin": null
+  },
+  "texto": "=== Documento: Convocatoria internacionalización.pdf ===\nArtículo 1. Objeto. Se convocan ayudas para la internacionalización de empresas industriales de Aragón. Artículo 2. Beneficiarios. Podrán solicitar las ayudas las empresas industriales con establecimiento en Aragón. No obstante, quedan excluidas las grandes empresas en la línea de ferias. Artículo 3. Cuantía. Hasta 200.000 euros por empresa. Artículo 4. Líneas. Línea A, participación en ferias internacionales: 50 por ciento del gasto con un tope de 10.000 euros por entidad. Línea B, misiones comerciales: 70 por ciento para empresas de nueva creación.",
+  "seleccionado": false,
+  "alertas": [],
+  "documentos_usados": []
+}

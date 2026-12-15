@@ -12,6 +12,11 @@ python-dotenv==1.0.1          # carga .env (sustituye al vault de Robocorp)
 # ── Datos ────────────────────────────────────────────────────────────────────
 pandas==2.2.3
 
+# ── Estandarización con LLM (estandarizarConvocatorias.py) ───────────────────
+# Esquema de la ficha y validación de la respuesta del LLM. Puro Python:
+# no toca la cadena torch/transformers. El cliente HTTP es requests.
+pydantic==2.13.5
+
 # ── Embeddings BGE-M3 (keywords/embedder.py) ─────────────────────────────────
 # Versiones verificadas juntas en el entorno anterior. Subirlas solo tras
 # probar la carga del modelo (python -c "from keywords import embedder; embedder._get_model()").

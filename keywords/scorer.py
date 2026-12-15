@@ -11,12 +11,14 @@ Motor de scoring sin LLM — Reglas estructuradas + Keywords.
 - V8:  plazo de cobro estimado (keywords + instrumento BDNS) #TODO: LISTO
 - V9:  historial de recurrencia (llamada a la API BDNS del organismo) #TODO: LISTO
 
-Punto de entrada externo: calcular_y_guardar(dat, db)
-    Llamar desde datBBDD.databaseInsert() tras el UPSERT principal.
+Puntos de entrada externos (ingesta, datBBDD.procesar_lote, tras el UPSERT):
+    calcular_resultado(dat, pesos, umbrales)  -> cálculo puro, sin red
+    guardar_lote(db, resultados)              -> una sentencia por lote
+calcular_y_guardar(dat, db) es el mismo camino para una sola convocatoria.
 
 V9 es la excepción: requiere 1-3 llamadas HTTP a BDNS por convocatoria
 (keywords/historial.py). Para que la ingesta nunca dependa de esa latencia,
-este módulo NO llama a la red: calcular_y_guardar() guarda V9 provisional
+este módulo NO llama a la red: calcular_resultado() deja V9 provisional
 (=1) con v9_estado='pendiente'/'sin_organo', y resolverHistorial.py (proceso
 aparte, por lotes, con throttling) resuelve el historial real después y
 llama a recalcular_con_historial() para completar la fila. Por eso scorer.py
@@ -594,75 +596,81 @@ def cargar_config_activa(db: Database) -> tuple:
     return PESOS_DEFAULT.copy(), UMBRALES_DEFAULT.copy()
 
 
-def calcular_y_guardar(dat: dict, db: Database) -> None:
-    """
-    Punto de entrada principal, llamado por convocatoria durante la ingesta.
-    1. Carga config activa de scoring_config.
-    2. Calcula V1-V8 (sin red) y deja V9 provisional (=1, conservador),
-       con v9_estado='pendiente'.
-    3. Persiste en scoring_results y actualiza convocatorias.score_pct con
-       el score provisional.
+_CRITERIOS = (
+    'v1_tramitacion_estandarizada', 'v2_volumen', 'v3_cuantia',
+    'v4_intermediarios', 'v5_presupuesto_recurrente', 'v6_cultura_gestion',
+    'v7_req_tecnicos', 'v8_plazo_cobro', 'v9_historial',
+)
+
+# Una sola sentencia para todo el lote: con autocommit, tres sentencias
+# seguidas no son atómicas y un corte podría dejar el vigente anterior
+# desmarcado sin resultado nuevo. Todas las CTEs ven la misma instantánea,
+# así que `viejo` no desmarca las filas que inserta `nuevo`.
+_COLUMNAS_V = ', '.join(_CRITERIOS)
+_SQL_GUARDAR_LOTE = f'''
+    WITH v (convocatoria_id, {_COLUMNAS_V},
+            score_raw, score_pct, nivel_asignado, pesos_snapshot, v9_estado) AS (
+        VALUES %s
+    ),
+    viejo AS (
+        UPDATE scoring_results s SET es_vigente = FALSE
+        FROM v WHERE s.convocatoria_id = v.convocatoria_id AND s.es_vigente = TRUE
+    ),
+    nuevo AS (
+        INSERT INTO scoring_results (
+            convocatoria_id, {_COLUMNAS_V},
+            score_raw, score_pct, nivel_asignado, pesos_snapshot, v9_estado, es_vigente
+        )
+        SELECT convocatoria_id, {_COLUMNAS_V},
+               score_raw, score_pct, nivel_asignado, pesos_snapshot, v9_estado, TRUE
+        FROM v
+    )
+    UPDATE convocatorias c
+    SET score_pct = v.score_pct, nivel_scoring = v.nivel_asignado, procesada = TRUE
+    FROM v WHERE c.id = v.convocatoria_id
+'''
+_PLANTILLA_LOTE = ('(%s::bigint, ' + ', '.join(['%s::smallint'] * len(_CRITERIOS))
+                   + ', %s::numeric, %s::numeric, %s::text, %s::jsonb, %s::text)')
+
+
+def calcular_resultado(dat: dict, pesos: dict, umbrales: dict) -> dict:
+    """Scoring de una convocatoria para la ingesta. Pura y sin red: V1-V8 por
+    reglas y V9 provisional (=1, conservador) con v9_estado='pendiente'.
 
     NO consulta BDNS para V9: eso lo hace resolverHistorial.py después, por
-    lotes, usando organos.id_bdns_nivel3 (persistido en buscar_organo_id()
-    dentro de datBBDD.databaseInsert(), antes de llamar aquí). Si ese ID no
-    se pudo resolver, es resolverHistorial.py -no esta función- quien pasa
-    la fila a v9_estado='sin_organo' mediante un JOIN, sin gastar llamadas a
-    BDNS ni volver a tocar texto de organismos.
-
-    Ante cualquier error interno no interrumpe el flujo de ingesta.
+    lotes, usando organos.id_bdns_nivel3 (persistido en
+    datBBDD.buscar_organo_id() antes de llegar aquí). Si ese ID no se pudo
+    resolver, es resolverHistorial.py quien pasa la fila a
+    v9_estado='sin_organo' mediante un JOIN.
     """
-    try:
-        conv_id = dat['id']
-        pesos, umbrales = cargar_config_activa(db)
+    resultado = calcular_score_completo(dat, pesos, umbrales, _historial_vacio())
+    return {
+        'convocatoria_id': dat['id'],
+        **resultado,
+        'pesos_snapshot': json.dumps(pesos),
+        'v9_estado': 'pendiente',
+    }
 
-        resultado  = calcular_score_completo(dat, pesos, umbrales, _historial_vacio())
-        criterios  = resultado['criterios']
-        pesos_snap = json.dumps(pesos)
-        v9_estado  = 'pendiente'
 
-        db.query(
-            "UPDATE scoring_results SET es_vigente = FALSE "
-            "WHERE convocatoria_id = %s AND es_vigente = TRUE",
-            data=(conv_id,)
-        )
+def guardar_lote(db: Database, resultados: list) -> None:
+    """Guarda los resultados de calcular_resultado() en UNA sentencia:
+    desmarca el vigente anterior de cada convocatoria, inserta el nuevo como
+    vigente y actualiza convocatorias.score_pct / nivel_scoring. Propaga
+    cualquier excepción (la registra quien llama, como etapa 'scoring')."""
+    filas = [
+        (r['convocatoria_id'], *(r['criterios'][k] for k in _CRITERIOS),
+         r['score_raw'], r['score_pct'], r['nivel'], r['pesos_snapshot'], r['v9_estado'])
+        for r in resultados
+    ]
+    db.ejecutar_lote(_SQL_GUARDAR_LOTE, filas, template=_PLANTILLA_LOTE)
 
-        db.query(
-            '''INSERT INTO scoring_results (
-                convocatoria_id,
-                v1_tramitacion_estandarizada, v2_volumen, v3_cuantia,
-                v4_intermediarios, v5_presupuesto_recurrente, v6_cultura_gestion,
-                v7_req_tecnicos, v8_plazo_cobro, v9_historial,
-                score_raw, score_pct, nivel_asignado,
-                pesos_snapshot, v9_estado, es_vigente
-            ) VALUES (
-                %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, TRUE
-            )''',
-            data=(
-                conv_id,
-                criterios['v1_tramitacion_estandarizada'],
-                criterios['v2_volumen'],
-                criterios['v3_cuantia'],
-                criterios['v4_intermediarios'],
-                criterios['v5_presupuesto_recurrente'],
-                criterios['v6_cultura_gestion'],
-                criterios['v7_req_tecnicos'],
-                criterios['v8_plazo_cobro'],
-                criterios['v9_historial'],
-                resultado['score_raw'], resultado['score_pct'],
-                resultado['nivel'], pesos_snap, v9_estado,
-            )
-        )
 
-        db.query(
-            "UPDATE convocatorias SET score_pct = %s, nivel_scoring = %s, procesada = TRUE WHERE id = %s",
-            data=(resultado['score_pct'], resultado['nivel'], conv_id)
-        )
-
-    except Exception as e:
-        print(f'[scorer] Error calculando score para conv {dat.get("id")}: {e}')
+def calcular_y_guardar(dat: dict, db: Database) -> None:
+    """Scoring de una sola convocatoria (un lote de 1), para quien lo use
+    suelto. La ingesta usa calcular_resultado() + guardar_lote() con la
+    configuración leída una vez por ejecución. Propaga cualquier excepción."""
+    pesos, umbrales = cargar_config_activa(db)
+    guardar_lote(db, [calcular_resultado(dat, pesos, umbrales)])
 
 
 # =============================================================================

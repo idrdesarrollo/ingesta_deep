@@ -1,0 +1,46 @@
+# Servicios docker del robot. Hoy solo la ingesta de documentos, que necesita
+# GPU y dependencias de PDF/OCR que el .venv del robot no instala.
+#
+#   docker compose build ingesta
+#   docker compose run --rm ingesta
+#   docker compose run --rm -e MAX_DOCS=20 ingesta
+#
+# Las variables se leen del .env de esta carpeta (las mismas DB_* del robot).
+services:
+  ingesta:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.ingesta
+    container_name: oceano-ingesta
+    environment:
+      # Las mismas DB_* que el robot: ingest_documentos.py conecta con
+      # keywords/db.py. Sin DB_SSLMODE, libpq usa 'prefer'.
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_SSLMODE: ${DB_SSLMODE:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HOME: /root/.cache/huggingface
+      EMBEDDER_DEVICE: cuda
+      DOCTR_CACHE_DIR: /root/.cache/huggingface/doctr   # pesos de docTR en el volumen persistente
+      MAX_DOCS: ${MAX_DOCS:-2000}
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    profiles: ["tools"]
+
+volumes:
+  hf_cache:
+    # Reutiliza el volumen que ya creó oceano-data: BGE-M3 y docTR ya están
+    # descargados ahí (~2,5 GB). En una máquina nueva, créalo antes con
+    #   docker volume create oceano-data_hf_cache
+    external: true
+    name: oceano-data_hf_cache

@@ -1,0 +1,28 @@
+# Imagen de ingest_documentos.py (documentos -> documento_chunks), con GPU.
+# Traída de oceano-data (docker/Dockerfile.llm) sin cambios de dependencias.
+#
+# Python 3.14 porque requirements-ingesta.txt se congeló (pip freeze) sobre
+# Python 3.14.5: numpy 2.5.1 y otros paquetes fijados no tienen wheel para
+# 3.11/3.12. Trae torch+cu128: el servicio pide la GPU en docker-compose.yml.
+FROM python:3.14-slim
+
+WORKDIR /app
+ENV PYTHONPATH=/app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libpq-dev \
+    # OCR de PDFs escaneados (idiomas cooficiales)
+    tesseract-ocr tesseract-ocr-spa tesseract-ocr-cat tesseract-ocr-glg tesseract-ocr-eus \
+    # OpenCV (dependencia de docTR) necesita estas librerías en la imagen slim
+    libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY docker/requirements-ingesta.txt requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Solo el código que usa la ingesta (ver también .dockerignore): el script, la
+# conexión (mismas DB_* que el robot) y el registro de errores.
+COPY ingest_documentos.py ./
+COPY keywords/bloques.py keywords/db.py keywords/registro_errores.py ./keywords/
+
+CMD ["python", "ingest_documentos.py"]

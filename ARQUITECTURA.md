@@ -15,13 +15,24 @@ españolas, puntuado y vectorizado.
 
 | Incluido | Excluido (a propósito) |
 |---|---|
-| Ingesta desde la API BDNS | Troceado de PDF / `documento_chunks` |
-| UPSERT en PostgreSQL | Recuperación híbrida y reranking |
-| Scoring V1–V9 por reglas (offline) | Generación con LLM sobre los resultados |
-| Embedding BGE-M3 de la convocatoria | Cualquier dependencia de PDF u OCR |
-| Resolución diferida del historial V9 | API HTTP / frontend |
+| Ingesta desde la API BDNS | Recuperación híbrida y reranking |
+| UPSERT en PostgreSQL | LLM en la ingesta diaria |
+| Scoring V1–V9 por reglas (offline) | API HTTP / frontend |
+| Embedding BGE-M3 de la convocatoria | Dependencias de PDF u OCR en el `.venv` del robot |
+| Resolución diferida del historial V9 | |
+| Estandarización manual con LLM (`estandarizarConvocatorias.py`) | |
+| Ingesta de documentos → `documento_chunks` (`ingest_documentos.py`, solo en docker con GPU) | |
 
-Lo excluido pertenece a otro proyecto. **La restricción arquitectónica
+Lo excluido pertenece a otro proyecto. La ingesta de documentos vive en este
+repo pero **fuera del `.venv`**: corre en docker (`docker/Dockerfile.ingesta`,
+servicio `ingesta` de `docker-compose.yml`), así que PyMuPDF, OCR y torch con
+CUDA no entran en el robot. Ninguna tarea del `.venv` la importa.
+
+La estandarización es una tarea
+**manual y separada de la ingesta**: **lee** `documento_chunks` (lo genera
+`ingest_documentos.py`), llama a un LLM y escribe solo en
+`convocatoria_estandarizacion` (migración 009). Ninguna tarea de ingesta ni
+`datBBDD.procesar_convocatorias()` importa sus módulos. **La restricción arquitectónica
 principal es que este robot siga siendo ligero y rápido**: sin GPU, sin colas,
 sin microservicios, y con la ruta caliente de ingesta libre de latencia de red
 ajena a la propia descarga.
@@ -75,6 +86,7 @@ graph TD
         T4["updateConvoca.py<br/><i>Actualizar vigencia</i>"]
         T5["updateInfo.py<br/><i>Refrescar abiertas</i>"]
         T6["resolverHistorial.py<br/><i>Resolver V9</i>"]
+        T7["reprocesarErrores.py<br/><i>Reprocesar errores</i>"]
     end
 
     subgraph KW["keywords/ — lógica reutilizable"]
@@ -85,6 +97,7 @@ graph TD
         SC["<b>scorer.py</b><br/>V1–V8 reglas + keywords<br/><i>100% offline: no importa requests</i>"]
         HI["historial.py<br/>V9 contra BDNS<br/><i>única parte con red del scoring</i>"]
         EM["embedder.py<br/>BGE-M3 1024d · singleton perezoso"]
+        RE["registro_errores.py<br/>errores_procesamiento<br/><i>único escritor · nunca lanza</i>"]
     end
 
     VARS["variables/variables_.py<br/>catálogos y mapeos"]
@@ -108,6 +121,12 @@ graph TD
     T6 --> DB
     T6 --> SC
     T6 --> HI
+    T7 --> DB
+    T7 --> RE
+    DB --> RE
+    LC --> RE
+    T6 --> RE
+    RE --> PG
 
     LC --> BDNS
     GO --> BDNS
@@ -136,12 +155,14 @@ graph TD
 | Módulo | Responsabilidad | Invariante que sostiene |
 |---|---|---|
 | `listar_convocatorias.py` | Descarga la lista de `numeroConvocatoria` recorriendo todas las páginas de `/convocatorias/busqueda` (regiones 1–87). | Único punto que pagina la búsqueda. |
-| `datBBDD.py` | Punto central. `databaseInsert()` hace el UPSERT y **después** llama a `scorer` y a `embedder`, en ese orden. | El scoring necesita la fila ya insertada; el embedding actualiza esa misma fila. **No romper ese orden.** |
+| `datBBDD.py` | Punto central. `procesar_convocatorias()` parte los códigos en lotes de 50 (`procesar_lote()`): descarga de una en una y guarda por fases (UPSERT, documentos y **después** `scorer` y `embedder`), una sentencia por fase y lote, cada fase aislada. Devuelve `ok` / `no_canonica` / `no_existe` / `error` por código y clasifica los errores por etapa. `consultar_convotaria()` es un lote de 1. | El scoring necesita la fila ya insertada; el embedding actualiza esa misma fila. **No romper ese orden.** |
+| `datBBDD._Cache` | Caché por ejecución, a nivel de módulo: órganos, `catalogo_items` y configuración activa de scoring. Se carga al primer uso con 3 sentencias. `buscar_organo_id()` y `buscar_o_insertar_catalogo()` solo van a la base de datos para crear lo que falta (el órgano, con un `SELECT` previo: `organos` no tiene restricción única). | Se lee una vez por ejecución, no por convocatoria. `reiniciar_cache()` la vacía (tests). |
 | `get_organo.py` | Construye el catálogo completo de órganos BDNS (4 llamadas: `C`, `A`, `L`, `O`) como DataFrame. | Se cachea en `datBBDD._df_organos`: 4 llamadas por corrida, no por convocatoria. |
 | `resolucion_fechas.py` | Parseo de `textInicio` / `textFin` (es/ca/gl) y cálculo de `estadoVigencia`. Sin dependencias de BD. | Testeable en aislado contra casos reales de la API. |
 | `scorer.py` | Motor de reglas V1–V8 y clasificación. | **No importa `requests`.** Determinista y offline. |
 | `historial.py` | V9: busca ediciones previas del mismo programa en BDNS. | Única parte del scoring con red; solo la llama `resolverHistorial.py`. |
 | `embedder.py` | Embedding BGE-M3 normalizado de `descripcion` + bases reguladoras. | Singleton perezoso: el modelo se carga una vez por proceso, nunca por fila. |
+| `registro_errores.py` | `Ejecucion(db, tarea)`: registra errores en `errores_procesamiento` y los cierra (`resuelto` / `descartado`). | Único escritor de la tabla. Nunca lanza: si falla, escribe por `stderr`. |
 
 ---
 
@@ -155,6 +176,7 @@ erDiagram
     CONVOCATORIAS ||--o{ SCORING_RESULTS : "1 vigente + histórico"
     SCORING_RESULTS ||--o{ FEEDBACK : "scoring_id"
     CATALOGO_ITEMS ||--o{ CONVOCATORIAS : "finalidad_id · reglamento_id"
+    CONVOCATORIAS |o--o{ ERRORES_PROCESAMIENTO : "ON DELETE SET NULL"
 
     ORGANOS {
         serial id PK "interno, FK de convocatorias"
@@ -201,6 +223,16 @@ erDiagram
         jsonb pesos_y_umbrales_sugeridos
         text estado "pendiente|aprobado|rechazado"
     }
+    ERRORES_PROCESAMIENTO {
+        bigserial id PK
+        uuid ejecucion_id "una por ejecucion de tarea"
+        text tarea_y_etapa "8 etapas"
+        text codigo_bdns
+        integer documento_id "sin FK a proposito"
+        text tipo_error_mensaje_traza
+        jsonb contexto
+        text estado "pendiente|resuelto|descartado"
+    }
 ```
 
 ### Decisiones de esquema relevantes
@@ -224,7 +256,13 @@ erDiagram
 **Convención de migraciones:** `migrations/NNN_descripcion.sql`, numeradas, con
 cabecera de comentario, `BEGIN;`…`COMMIT;` y un bloque `DO $$` de verificación.
 `schema_init.sql` refleja el estado **final** del esquema (ya incluye 003, 006,
-007 y 008); al añadir una migración hay que actualizarlo también.
+007, 008, 009 y 010); al añadir una migración hay que actualizarlo también.
+
+- **`errores_procesamiento`** (migración 010): una fila por ocurrencia, sin
+  deduplicar (la historia es la traza). `convocatoria_id` con FK
+  `ON DELETE SET NULL`; `documento_id` **sin FK** para que el error siga
+  identificando un documento ya borrado y se pueda descartar. Ver
+  [Registro de errores y reproceso](#registro-de-errores-y-reproceso).
 
 ---
 
@@ -233,7 +271,7 @@ cabecera de comentario, `BEGIN;`…`COMMIT;` y un bloque `DO $$` de verificació
 ```mermaid
 sequenceDiagram
     autonumber
-    participant T as Tarea (convocatorias.py)
+    participant T as Tarea (convocatorias.py, …)
     participant LC as listar_convocatorias
     participant API as API BDNS
     participant DB as datBBDD
@@ -242,39 +280,76 @@ sequenceDiagram
     participant EM as embedder
     participant PG as PostgreSQL
 
-    T->>LC: traer_convocatorias(params)
+    T->>LC: traer_convocatorias(params, ejecucion)
     LC->>API: GET /convocatorias/busqueda (todas las páginas)
     API-->>LC: [numeroConvocatoria, ...]
     LC-->>T: lista
+    T->>DB: procesar_convocatorias(codigos, db, tipe, ejecucion)
+    Note over DB,PG: 1ª vez en la ejecución: _Cache carga órganos,<br/>catalogo_items y configuración de scoring (3 SELECT)
 
-    loop por convocatoria
-        T->>DB: consultar_convotaria(numConv)
-        DB->>API: GET /convocatorias?numConv=… (hasta 5 reintentos)
-        API-->>DB: JSON de detalle
+    loop por lote de 50 (procesar_lote)
+        opt solo Recientes
+            DB->>PG: SELECT … codigo_bdns = ANY(lote): quita las ya guardadas
+        end
+        loop por convocatoria del lote, en secuencia
+            DB->>API: GET /convocatorias?numConv=… (timeout 60 s, 5 intentos)
+            API-->>DB: JSON de detalle
+        end
         Note over DB: filtro: solo tipoConvocatoria<br/>"… - canónica"
-
-        DB->>RF: resolver_fechas(dat, fechaRecepcion)
+        DB->>RF: resolver_fechas(dat, fechaRecepcion), por convocatoria
         RF-->>DB: fechaInicio / fechaFin · estadoVigencia
+        Note over DB: órgano y catálogos desde la caché; solo lo nuevo<br/>va a PostgreSQL (y persiste organos.id_bdns_nivel3)
 
-        DB->>PG: buscar_organo_id() resuelve y persiste<br/>organos.id_bdns_nivel3 (1ª vez que ve el órgano)
-        DB->>PG: catálogos (sector / región / beneficiario / …)
-        DB->>PG: UPSERT convocatorias (ON CONFLICT id DO UPDATE)
-        DB->>PG: _update_documentos (ON CONFLICT conv_id,url DO NOTHING)
+        DB->>PG: UPSERT convocatorias del lote (ON CONFLICT id DO UPDATE)
+        DB->>PG: documentos: DELETE los que BDNS ya no lista<br/>+ INSERT ON CONFLICT (conv_id, url) DO NOTHING
 
-        DB->>SC: calcular_y_guardar(dat, db)
+        DB->>SC: calcular_resultado(dat, pesos, umbrales), por convocatoria
         Note over SC: V1–V8 sin red · V9 = 1 provisional<br/>v9_estado = 'pendiente'
-        SC->>PG: es_vigente=FALSE en anteriores + INSERT scoring_results
-        SC->>PG: UPDATE convocatorias (score_pct, nivel, procesada)
+        SC->>PG: guardar_lote: es_vigente=FALSE en anteriores + INSERT<br/>scoring_results + UPDATE convocatorias (una sentencia, CTE)
 
-        DB->>EM: calcular_y_guardar(dat, db)
-        EM->>PG: UPDATE convocatorias.embedding
+        DB->>EM: calcular_lote(textos): un encode para el lote
+        EM->>PG: guardar_lote: UPDATE convocatorias.embedding
+
+        DB->>PG: cierre de errores del lote<br/>(descartado · documentos borrados · resuelto)
     end
+    DB-->>T: {codigo: ok / no_canonica / no_existe / error}
 ```
 
-**Tolerancia a fallos:** tanto `scorer.calcular_y_guardar()` como
-`embedder.calcular_y_guardar()` capturan cualquier excepción interna y registran
-el error sin interrumpir la ingesta. Una convocatoria sin score o sin embedding
-se persiste igualmente y se recupera después (resolver o backfill).
+**Sentencias por lote.** Cada fase es una sentencia para todo el lote
+(`Database.ejecutar_lote`, con `page_size` = tamaño del lote: en autocommit,
+partirla haría que la fase dejara de ser atómica).
+
+| Fase | Sentencias | Qué hace |
+|---|---|---|
+| Caché | 3 por **ejecución** | `organos`, `catalogo_items`, configuración activa de scoring |
+| Filtro (solo `Recientes`) | 1 | `codigo_bdns = ANY(%s)`: no se pide a BDNS lo que ya está guardado |
+| Órganos y catálogos | 0 (1–2 por cada uno nuevo) | Desde la caché; `INSERT` solo de lo que falta |
+| UPSERT | 1 | `INSERT … VALUES … ON CONFLICT (id) DO UPDATE` |
+| Documentos | 2 | `DELETE … url <> ALL(urls)` · `INSERT … ON CONFLICT DO NOTHING` |
+| Scoring | 1 | CTE: desmarcar vigente + `INSERT scoring_results` + `UPDATE convocatorias` |
+| Embedding | 1 | `UPDATE convocatorias … FROM (VALUES …)` |
+| Cierre de errores | 2–3 | `descartado` (si hay `no_existe`/`no_canonica`), documentos borrados, `resuelto` |
+
+Un lote sin incidencias cuesta 7 sentencias, sea de 5 o de 50 convocatorias
+(antes, ~22 por convocatoria).
+
+**Fallback por fase (`datBBDD._fase`).** Si la sentencia de una fase falla, la
+fase se repite convocatoria a convocatoria: las que vuelven a fallar se
+registran con su etapa (`upsert`, `scoring`, `embedding`) y el resto del lote
+sigue. En consola sale `[lote] fase X: fallback a N convocatorias`. Las que
+fallan en la preparación, el UPSERT o los documentos no se puntúan ni se
+embeben; un fallo de scoring no impide el embedding.
+
+**Tolerancia a fallos:** ningún error de una convocatoria corta la carga.
+`procesar_lote()` registra en `errores_procesamiento` los fallos de
+descarga (`descarga`, con el estado HTTP) y cualquier excepción hasta el UPSERT
+y los documentos (`upsert`), y devuelve `error` para esa convocatoria.
+`scorer` y `embedder` propagan sus excepciones; `procesar_lote()` ejecuta cada
+fase con `_fase` (fallback convocatoria a convocatoria) y las
+registra (`scoring` / `embedding`) sin deshacer el UPSERT (autocommit) y sin
+saltarse el embedding. Una página del listado que falla se registra
+(`listado`) y se sigue con las demás. Todo lo registrado en etapas
+reprocesables se recupera con `reprocesarErrores.py`.
 
 ---
 
@@ -309,8 +384,9 @@ score_pct = score_raw / Σ(5 × peso_k) × 100
 | 🟡 `revisar` | 50–65 % | `#EF9F27` |
 | 🔴 `descartar` | < 50 % | `#E24B4A` |
 
-Los pesos y umbrales se leen de `scoring_config WHERE activa = TRUE`; si no hay
-fila activa, `scorer` cae a `PESOS_DEFAULT` / `UMBRALES_DEFAULT`.
+Los pesos y umbrales se leen de `scoring_config WHERE activa = TRUE` una sola
+vez por ejecución (caché de `datBBDD`); si no hay fila activa, `scorer` cae a
+`PESOS_DEFAULT` / `UMBRALES_DEFAULT`.
 
 **Estrategia por capas.** Cada criterio resuelve en cascada: keywords de alta
 señal primero, luego campos estructurados de BDNS (más fiables que el texto
@@ -325,7 +401,7 @@ Es la decisión arquitectónica más importante del repositorio.
 
 **Problema.** `buscar_historial_previo()` hace 1–3 llamadas HTTP a BDNS por
 convocatoria. Vivía dentro de `scorer.calcular_y_guardar()`, en la ruta caliente
-de `databaseInsert()`. Con `pageSize=10000` en «Traer todas las convocatorias»
+de la ingesta (`databaseInsert()`, hoy `procesar_convocatorias()`). Con `pageSize=10000` en «Traer todas las convocatorias»
 eso multiplicaba el tiempo de ingesta y arriesgaba que BDNS bloqueara la IP.
 
 **Solución.** La ingesta guarda V9 provisional (=1, conservador) y marca la fila
@@ -448,8 +524,30 @@ cola. Los umbrales sí son los activos: no hay `umbrales_snapshot` en el esquema
 | Traer convocatorias recientes | `convRecientes.py` | Ventana D-1; **solo inserta si no existe** | Media |
 | Traer convocatorias por fecha | `convocatoriasFecha.py` | Rango `--desde` / `--hasta` por argumentos | Media |
 | Actualizar convocatorias | `updateConvoca.py` | Cierra las abiertas con `fecha_fin` vencida | Ninguna |
-| Actualizar información | `updateInfo.py` | Refresca abiertas / pendientes / indefinidas contra BDNS | Media |
+| Revisar en BDNS | `updateInfo.py` | Cadencia por estado y `revisada_at` (diario / 7 / 30 días), tope `--limite 2000`, huella `bdns_hash` para no reescribir lo que no cambió | Controlada (0,5 s entre convocatorias) |
 | Resolver historial V9 | `resolverHistorial.py` | Lotes de 200, throttling 0,5 s, tope 5 intentos | Controlada |
+| Reprocesar errores | `reprocesarErrores.py` | Vuelve a pedir a BDNS las convocatorias con errores pendientes (`--limite 200`, `--max-intentos 3`, `--codigo`, `--dry-run`) | Controlada (0,5 s entre convocatorias) |
+| Ingesta de documentos | `ingest_documentos.py` (docker) | Documentos de abiertas → `documento_chunks`; registra cada documento que falla | Descarga de PDFs |
+| Estandarizar convocatorias | `estandarizarConvocatorias.py` | Manual, sin horario: ficha JSON v2 con un LLM (`--codigo` o `--pendientes --limite N`, `--fecha-analisis`) | 1 llamada LLM por convocatoria pendiente |
+
+**Estandarización** (`keywords/preprocesado_texto.py` → `llm_estandarizador.py`
+→ `ficha_estandarizada.py`, orquestado por `keywords/estandarizacion.py`):
+universo = abiertas con beneficiario BDNS `2`, `3` o `4` (por `catalogo_items.codigo`)
+y scoring vigente `azul` u `oportunidad` (`scoring_results.nivel_asignado`),
+de la más reciente a la más antigua (`fecha_recepcion DESC`),
+y todos sus documentos relevantes troceados; preprocesado determinista (fuera
+formularios y duplicados, preferencia por castellano, unión sin solape,
+limpieza de índice/cabeceras/preámbulo, tope por caracteres con selección por
+densidad de términos); una llamada a OpenRouter con `json_schema` estricto,
+validación Pydantic y un reintento; citas comprobadas en código. Pendiente =
+sin fila, `error`, o cambio de `hash_texto`, `schema_version` o
+`version_prompt`. Evaluación sin base: `scripts/evaluar_estandarizacion.py`.
+La ficha es la v2 (`schema_version` 2.0, prompt `estandarizacion_v2`): el esquema
+completo del prompt de la plataforma IDR para una convocatoria, con las
+garantías de v1 (cita comprobada, confianza por bloque, catálogo cerrado de
+`campo`, INE, tamaños de empresa). El estado a fecha de análisis lo devuelve el
+LLM y no entra en `hash_texto`: es una foto a `fecha_analisis`, refrescable con
+`--forzar`.
 
 Cada tarea abre y cierra su propia conexión (`conect_database()` /
 `db.close()`, en un `finally`). Se lanzan con el Python del `.venv`
@@ -457,6 +555,73 @@ Cada tarea abre y cierra su propia conexión (`conect_database()` /
 
 **Parámetros de `resolverHistorial.py`:** `LOTE = 200`, `TOPE_INTENTOS = 5`,
 `THROTTLE_SEGUNDOS = 0.5`, `TTL_CACHE = 30 días`.
+
+### Registro de errores y reproceso
+
+Cada tarea crea una `Ejecucion(db, '<tarea>')` (`keywords/registro_errores.py`),
+la pasa hacia abajo y al terminar imprime, en un `finally`,
+`ejecución <uuid>: N errores registrados`. `registrar()` acepta una excepción
+(tipo y traza salen de ella) o un texto con `tipo_error`; trunca a 8.000
+caracteres y nunca lanza. Va por la conexión en autocommit: el INSERT del error
+no depende de la sentencia que falló.
+
+| Etapa | Productor | Ciclo |
+|---|---|---|
+| `descarga`, `upsert`, `anuncio`, `scoring`, `embedding` | `datBBDD` (cargas, `updateInfo`, reproceso) | Reprocesables por convocatoria: los cierra la siguiente tarea que la procese |
+| `documento` | `ingest_documentos.py` | Ciclo propio (abajo): re-guardar la convocatoria no arregla un PDF |
+| `listado` | `listar_convocatorias` | No reprocesable: el reproceso lista sus parámetros para relanzar `convocatoriasFecha.py` |
+| `cierre` | `updateConvoca.py`, `updateInfo.py` | No reprocesable |
+| `historial_v9` | `resolverHistorial.py` | Lo resuelve el propio resolver al calcular V9 (su reintento por `v9_estado` no cambia) |
+
+**Cierre según el resultado de `procesar_convocatorias()`** (por convocatoria; una sentencia por estado para todo el lote):
+
+| Resultado | Etapas reprocesables | `documento` |
+|---|---|---|
+| `ok` | `resuelto` | Solo los de documentos borrados pasan a `descartado` |
+| `no_canonica`, `no_existe` | `descartado` | Todos los de la convocatoria pasan a `descartado` |
+| `error` en scoring o embedding | siguen `pendiente` | Solo los de documentos borrados pasan a `descartado` |
+| `error` en descarga o UPSERT | siguen `pendiente` | Sin cambios |
+
+`updateInfo.py` solo marca `Cerrada` con `no_canonica` / `no_existe`: un BDNS
+caído ya no cierra convocatorias abiertas.
+
+**Ciclo de los errores `documento`:**
+
+```mermaid
+stateDiagram-v2
+    [*] --> pendiente: la ingesta falla (descarga con estado HTTP,<br/>extracción/OCR o sin texto)
+    pendiente --> pendiente: vuelve a fallar (fila nueva)
+    pendiente --> resuelto: la ingesta lo procesa<br/>(commit de chunks, luego cierre)
+    pendiente --> descartado: BDNS ya no lo lista<br/>(datBBDD._guardar_documentos lo borra)
+    pendiente --> agotado: 3 pendientes (MAX_INTENTOS_DOCUMENTO)
+    agotado --> resuelto: cierre manual (README)
+    note right of agotado
+        sigue 'pendiente' en la tabla; la ingesta
+        ya no lo selecciona y el reproceso lo lista
+    end note
+```
+
+La ingesta no selecciona documentos con `MAX_INTENTOS_DOCUMENTO` (3) o más
+errores pendientes, ni con alguno `descartado`. `datBBDD._guardar_documentos` borra los
+documentos que BDNS ya no lista también cuando la API devuelve la convocatoria
+**sin** documentos.
+
+**Flujo de `reprocesarErrores.py`:**
+
+1. Sin BDNS (no con `--dry-run`): descarta los errores `documento` de
+   documentos que ya no existen y resuelve los de documentos que ya tienen
+   chunks.
+2. Selección en una consulta: `codigo_bdns` con pendientes en etapas
+   reprocesables, más los que tienen errores `documento` en documentos por
+   debajo del tope; se omiten las convocatorias con `--max-intentos` errores
+   pendientes del propio reproceso (salvo con `--codigo`). Por error más
+   antiguo, con `LIMIT`.
+3. Todas juntas, `procesar_convocatorias(codigos, db, 'Reproceso', ejecucion,
+   pausa=0.5)` (UPSERT aunque exista, en lotes de 50), con 0,5 s entre cada
+   dos peticiones a BDNS, también entre lotes.
+4. Resumen: reprocesadas, resueltas, con error, `no_existe`, `no_canonica`,
+   omitidas; errores `documento` descartados y pendientes; listado de errores
+   de `listado` pendientes y de documentos agotados.
 
 ---
 
@@ -472,8 +637,10 @@ Cada tarea abre y cierra su propia conexión (`conect_database()` /
    `requests` ni tocan la BD: se prueban en aislado con casos reales.
 4. **Los cálculos se versionan con su contexto.** `pesos_snapshot` viaja con cada
    fila de `scoring_results`; cambiar la configuración no reinterpreta el pasado.
-5. **Fallar sin bloquear.** Un error de scoring o de embedding se registra y no
-   aborta la ingesta de las convocatorias restantes.
+5. **Fallar sin bloquear, y dejar constancia.** Un error de una convocatoria o
+   de un documento se registra en `errores_procesamiento` y no aborta el resto
+   de la ejecución; registrar nunca lanza. Lo reprocesable se recupera con
+   `reprocesarErrores.py`, por el mismo camino que la carga.
 6. **Idempotencia en todo.** UPSERT por `id`, `ON CONFLICT DO NOTHING` en
    documentos, backfills con `WHERE … IS NULL`. Cualquier tarea se puede
    relanzar sin efectos duplicados.
@@ -482,12 +649,23 @@ Cada tarea abre y cierra su propia conexión (`conect_database()` /
 
 ## 11. Límites conocidos
 
-- **Sin transacción por convocatoria.** `keywords/db.py` opera en autocommit; un
-  fallo a mitad de `databaseInsert()` puede dejar la convocatoria insertada sin
-  scoring. Se recupera al reprocesar, pero no es atómico.
-- **`listar_convocatorias.traer_convocatorias()`** deja `list_convotorias` sin
-  definir si la primera petición no devuelve 200, lo que produce
-  `UnboundLocalError` en vez de un error descriptivo.
+- **Sin transacción por lote.** `keywords/db.py` opera en autocommit: cada
+  fase de un lote es una sentencia atómica, pero el lote no. Un fallo en una
+  fase puede dejar convocatorias insertadas sin scoring o sin embedding; queda
+  registrado y se recupera con `reprocesarErrores.py`. Si el proceso muere a
+  mitad de lote, las fases ya ejecutadas quedan hechas para todo el lote y las
+  siguientes sin hacer, sin registro: la siguiente carga o el reproceso las
+  vuelve a guardar.
+- **La caché de `datBBDD` vive toda la ejecución.** La configuración de
+  scoring leída al empezar se usa para todas las convocatorias de esa carga,
+  aunque un administrador la cambie a mitad (`pesos_snapshot` deja constancia
+  de cuál se usó). En tests hay que llamar a `datBBDD.reiniciar_cache()` en
+  `setUp`, o un test verá los órganos y catálogos que cargó otro.
+- **`errores_procesamiento` no se purga.** Un BDNS caído durante una carga
+  registra una fila por convocatoria; el reproceso las agrupa por
+  `codigo_bdns` y tiene `--limite`.
+- **`convocatorias.py` tiene un `break`** que procesa solo la primera
+  convocatoria del listado. Pendiente de revisar aparte.
 - **El modo `Recientes` no actualiza.** Si la convocatoria ya existe, sale sin
   tocarla; refrescar es competencia de `updateInfo.py`.
 - **`historial_cache` no se purga.** El TTL se evalúa en lectura, pero las
