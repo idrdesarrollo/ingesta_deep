@@ -118,7 +118,9 @@ def conectar_transaccional():
 
 
 def conectar_plataforma() -> Database:
-    """Base de la plataforma IDR (PLATAFORMA_DB_*), en autocommit y sesión de
+    """RETIRADO (2026-12-14): solo la usaba sugerirProcedimiento.py, que ya no se ejecuta.
+
+    Base de la plataforma IDR (PLATAFORMA_DB_*), en autocommit y sesión de
     solo lectura: cualquier escritura la rechaza el servidor. ValueError si
     falta PLATAFORMA_DB_NAME (sin ella se abriría la base por defecto)."""
     if not os.environ.get("PLATAFORMA_DB_NAME"):

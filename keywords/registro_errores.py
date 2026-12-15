@@ -205,7 +205,9 @@ class Ejecucion:
             ('resuelto', self.id, list(bloques)))
 
     def resolver_procedimientos(self) -> int:
-        """sugerirProcedimiento.py: los pendientes de 'procedimiento' cuya
+        """RETIRADO (2026-12-14) con sugerirProcedimiento.py, que ya no se ejecuta.
+
+        sugerirProcedimiento.py: los pendientes de 'procedimiento' cuya
         convocatoria tiene una sugerencia guardada DESPUÉS del error. Que tenga
         alguna no basta: un fallo al reclasificar una que ya tenía sugerencia
         se cerraría solo y nunca llegaría al tope de intentos."""

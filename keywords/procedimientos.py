@@ -1,5 +1,10 @@
 """Sugerencia de procedimiento de la plataforma IDR para una convocatoria.
 
+RETIRADO (2026-12-14): la plataforma IDR asigna el procedimiento al hacer el
+matching. Este código se conserva sin borrar, pero ya no se ejecuta: su paso
+de ejecutar_ingesta.bat está comentado. La tabla convocatoria_procedimiento
+queda con la última sugerencia de cada convocatoria y no se actualiza.
+
 Lo usa sugerirProcedimiento.py (migración 018: tabla convocatoria_procedimiento).
 El modelo, la versión, las instrucciones, la consulta del catálogo y la huella
 viven solo aquí.

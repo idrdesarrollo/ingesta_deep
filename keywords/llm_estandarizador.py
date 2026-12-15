@@ -224,7 +224,9 @@ def _error_http(config: Config, resp) -> ErrorHTTP:
 
 def decision(config: Config, modelo: str, state, preguntas: dict,
              timeout: int = TIMEOUT_S) -> tuple[dict, dict]:
-    """(`answers`, `usage`) de una petición a la Decisions API: `state` es lo
+    """RETIRADO (2026-12-14): solo la usaba keywords/procedimientos.py, que ya no se ejecuta.
+
+    (`answers`, `usage`) de una petición a la Decisions API: `state` es lo
     que se evalúa (texto u objeto JSON) y `preguntas` el mapa clave →
     {type, instructions, criteria}. ErrorHTTP si la respuesta es >= 400;
     ValueError si llega sin `answers`; las excepciones de red de `requests` se

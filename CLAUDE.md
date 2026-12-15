@@ -131,7 +131,15 @@ activado el 2026-11-17 con el visto bueno del usuario.
   Si cambia el prompt o `entrada()`, subir `VERSION_PROMPT` en
   `keywords/resumen.py`.
 
-## Sugerencia de procedimiento (Jev, catálogo de la plataforma)
+## Sugerencia de procedimiento (Jev, catálogo de la plataforma) — RETIRADA
+**Retirada el 2026-12-14 (decisión del usuario): la plataforma IDR asigna el
+procedimiento al hacer el matching.** El código se conserva sin borrar, pero no
+se ejecuta: su paso de `ejecutar_ingesta.bat` está comentado (`rem`). La tabla
+`convocatoria_procedimiento` sigue en la base con la última sugerencia y ya no
+se actualiza (quitarla sería una migración nueva, que no está hecha). No volver a
+activarla ni añadir aquí nada de asignación de procedimientos sin decidirlo
+antes. Lo que sigue describe cómo funcionaba.
+
 `sugerirProcedimiento.py` guarda en `convocatoria_procedimiento` (migración
 018, una fila por convocatoria) el % de encaje de cada convocatoria NO cerrada
 con los procedimientos de la plataforma IDR. Hoy el consultor los fija a mano en
@@ -171,8 +179,8 @@ enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
   tienen sugerencia guardada DESPUÉS del error. No reprocesable.
 - `--ensayo CSV`: base de ingesta en solo lectura, una columna por
   procedimiento; llama a Jev (coste mínimo).
-- Paso 9/10 de `ejecutar_ingesta.bat` (`LIMITE_PROCEDIMIENTOS`, 2000), después
-  del resumen; activado el 2026-12-09, tras la primera pasada (1.471
+- Era el paso 9/10 de `ejecutar_ingesta.bat` (`LIMITE_PROCEDIMIENTOS`, 2000), después
+  del resumen (hoy comentado); activado el 2026-12-09, tras la primera pasada (1.471
   convocatorias, 0,22 $, sin errores). La base de la plataforma está en un
   servidor remoto que a veces corta la conexión: ese día el paso avisa y no
   clasifica nada.
@@ -201,7 +209,8 @@ enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
 - `keywords/db.py` — conexión PostgreSQL (psycopg2, autocommit, filas
   `DictRow` accesibles por índice y por nombre). Sustituye a `RPA.Database`
   con la misma semántica; carga `.env`. `conectar_plataforma()`: la base de la
-  plataforma IDR (`PLATAFORMA_DB_*`), en sesión de solo lectura.
+  plataforma IDR (`PLATAFORMA_DB_*`), en sesión de solo lectura (retirada:
+  solo la usaba `sugerirProcedimiento.py`).
 - `keywords/listar_convocatorias.py` — cliente de la API del BDNS.
 - `updateInfo.py` — revisión en BDNS de las ya guardadas, por cadencia según
   `estado_vigencia` y `revisada_at` (migración 017; `datBBDD._SQL_GRUPO`):
@@ -288,18 +297,19 @@ enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
   `keywords/llm_estandarizador.py`; no usa Ollama).
 - `keywords/llm_estandarizador.py` — cliente OpenRouter del robot
   (`cargar_config()`, `peticion()` de chat y `decision()` de la Decisions
-  API), compartido por la estandarización, el resumen y la sugerencia de
-  procedimiento.
+  API, retirada con la sugerencia de procedimiento), compartido por la
+  estandarización y el resumen.
 - `resumirConvocatorias.py` — título y resumen de las convocatorias nuevas
   (ver "Título y resumen de convocatorias").
 - `keywords/procedimientos.py` — modelo, versión, instrucciones, catálogo,
-  entrada, huella y validación de la sugerencia de procedimiento.
+  entrada, huella y validación de la sugerencia de procedimiento (RETIRADO:
+  no se ejecuta).
 - `sugerirProcedimiento.py` — % de encaje con los procedimientos de la
-  plataforma (ver "Sugerencia de procedimiento").
-- `ejecutar_ingesta.bat` — proceso completo en 10 pasos, en orden:
+  plataforma (RETIRADO: ver "Sugerencia de procedimiento").
+- `ejecutar_ingesta.bat` — proceso completo en 9 pasos, en orden:
   convRecientes, reprocesarErrores, updateInfo, updateConvoca,
   resolverHistorial, ingesta docker, clasificarBloques, resumirConvocatorias,
-  sugerirProcedimiento, estandarización. `reprocesarErrores` y `updateInfo` van justo después de la
+  estandarización (el de sugerirProcedimiento está comentado). `reprocesarErrores` y `updateInfo` van justo después de la
   carga para que lo reprocesado y lo revisado pase por los pasos siguientes
   (`LIMITE_REPROCESO`, 200; `LIMITE_REVISION`, 2000); `updateInfo` antes de
   `updateConvoca` para que las fechas nuevas entren en el recálculo de

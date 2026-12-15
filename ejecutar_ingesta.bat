@@ -12,14 +12,14 @@ rem    6. docker: ingesta            documentos -> documento_chunks (ingest_docu
 rem    7. clasificarBloques.py       bloque de la ficha de los fragmentos nuevos (Ollama local)
 rem    8. resumirConvocatorias.py    título, resumen y objetivo de las nuevas, y rehace los de
 rem                                  las que cambiaron sus datos clave (LLM de la estandarización)
-rem    9. sugerirProcedimiento.py    % de encaje de las no cerradas con los procedimientos de la
-rem                                  plataforma IDR (Jev, OpenRouter; catálogo en solo lectura)
-rem   10. estandarizarConvocatorias  fichas con LLM de las pendientes
+rem    9. estandarizarConvocatorias  fichas con LLM de las pendientes
 rem
-rem  Si un paso falla, se detiene y no ejecuta los siguientes (del 8 al 10 dependen del 6).
+rem  sugerirProcedimiento.py ya no se ejecuta (desde 2026-12-14): la plataforma IDR asigna
+rem  el procedimiento. Su paso está comentado más abajo, sin borrar.
+rem
+rem  Si un paso falla, se detiene y no ejecuta los siguientes (del 8 al 9 dependen del 6).
 rem  Excepciones (avisan, código 0; lo pendiente se recoge al día siguiente):
-rem  paso 7 con Ollama apagado, pasos 8 y 9 con OpenRouter sin responder y paso 9 con la
-rem  base de la plataforma sin responder. Los pasos 2 y 3
+rem  paso 7 con Ollama apagado y paso 8 con OpenRouter sin responder. Los pasos 2 y 3
 rem  registran el fallo de cada convocatoria y siguen: solo paran si no pueden trabajar.
 rem  Devuelve el código de salida del paso que falló (0 si todo fue bien).
 rem
@@ -36,7 +36,7 @@ set "PYTHONUTF8=1"
 
 set "PROYECTO=%~dp0"
 set "PYTHON=%PROYECTO%.venv\Scripts\python.exe"
-rem Máximo de convocatorias enviadas al LLM en el paso 9 (cada una tiene coste).
+rem Paso 9: máximo de convocatorias enviadas al LLM (cada una tiene coste).
 set "LIMITE_ESTANDARIZACION=20"
 rem Paso 7: máximo de fragmentos que clasifica el LLM por ejecución (~3,8 por
 rem segundo en la RTX 4060: 10000 son unos 45 min).
@@ -52,11 +52,9 @@ set "RESUMEN_DESDE=2026-11-11"
 rem Paso 8: máximo de convocatorias que envía al LLM por ejecución, sumando las pasadas
 rem de cambios, objetivo y nuevas (~0,0012 $ cada una: 1000 son ~1,2 $ como mucho).
 set "LIMITE_RESUMEN=1000"
-rem Paso 9: máximo de convocatorias que envía a Jev por ejecución (nuevas primero, después
-rem las que cambiaron o cuyo procedimiento cambió en la plataforma). ~0,0001 $ cada una:
-rem 2000 cubren en un día la reclasificación de todas las no cerradas (~1.500) tras un
-rem cambio del catálogo, por ~0,3 $ como mucho.
-set "LIMITE_PROCEDIMIENTOS=2000"
+rem RETIRADO (2026-12-14, la plataforma IDR asigna el procedimiento): máximo de
+rem convocatorias que enviaba sugerirProcedimiento.py a Jev por ejecución.
+rem set "LIMITE_PROCEDIMIENTOS=2000"
 rem Paso 2: máximo de convocatorias que reprocesa por ejecución (las de error más antiguo).
 set "LIMITE_REPROCESO=200"
 rem Paso 3: máximo de convocatorias que revisa en BDNS por ejecución (primero las del
@@ -75,24 +73,24 @@ if not exist "%PYTHON%" (
 
 echo [%date% %time%] ===== INICIO PROCESO DE INGESTA =====
 
-call :inicio "1/10 convRecientes"
+call :inicio "1/9 convRecientes"
 "%PYTHON%" convRecientes.py || goto :fallo
 
 rem Después de la carga y antes del resto: lo reprocesado pasa por los pasos siguientes.
-call :inicio "2/10 reprocesarErrores"
+call :inicio "2/9 reprocesarErrores"
 "%PYTHON%" reprocesarErrores.py --limite %LIMITE_REPROCESO% || goto :fallo
 
 rem Antes de updateConvoca: lo que cambie en BDNS (fechas) entra en el recálculo de vigencia.
-call :inicio "3/10 updateInfo"
+call :inicio "3/9 updateInfo"
 "%PYTHON%" updateInfo.py --limite %LIMITE_REVISION% || goto :fallo
 
-call :inicio "4/10 updateConvoca"
+call :inicio "4/9 updateConvoca"
 "%PYTHON%" updateConvoca.py || goto :fallo
 
-call :inicio "5/10 resolverHistorial"
+call :inicio "5/9 resolverHistorial"
 "%PYTHON%" resolverHistorial.py || goto :fallo
 
-call :inicio "6/10 Docker ingesta de documentos"
+call :inicio "6/9 Docker ingesta de documentos"
 docker info >nul 2>&1 || (
     echo [ERROR] Docker no responde: arranca Docker Desktop.
     goto :fallo
@@ -100,22 +98,22 @@ docker info >nul 2>&1 || (
 docker compose -f "%PROYECTO%docker-compose.yml" run --rm ingesta || goto :fallo
 
 rem Después de la ingesta: comparte la GPU con ella y ya ha terminado.
-call :inicio "7/10 clasificarBloques"
+call :inicio "7/9 clasificarBloques"
 "%PYTHON%" clasificarBloques.py --pasada diaria --desde-id %BLOQUES_DESDE_ID% --limite %LIMITE_BLOQUES% || goto :fallo
 
 rem Después de clasificarBloques: usa los bloques de los fragmentos. Primero rehace
 rem título, resumen y objetivo de las que cambiaron sus datos clave; después completa
 rem el objetivo de las ya resumidas cuyas bases han llegado, y al final las nuevas. Código 1 si OpenRouter rechaza la clave o no hay crédito.
-call :inicio "8/10 resumirConvocatorias"
+call :inicio "8/9 resumirConvocatorias"
 "%PYTHON%" resumirConvocatorias.py --desde %RESUMEN_DESDE% --limite %LIMITE_RESUMEN% || goto :fallo
 
-rem Después del resumen: usa su título, resumen y objetivo. Código 0 con aviso si la
-rem plataforma u OpenRouter no responden; 1 si OpenRouter rechaza la clave o no hay crédito.
-rem Necesita PLATAFORMA_DB_* en .env (sin ellas, código 2: para el proceso).
-call :inicio "9/10 sugerirProcedimiento"
-"%PYTHON%" sugerirProcedimiento.py --limite %LIMITE_PROCEDIMIENTOS% || goto :fallo
+rem RETIRADO (2026-12-14): la plataforma IDR asigna el procedimiento al hacer el matching.
+rem Paso comentado, no borrado; para volver a activarlo, quitar los rem de estas dos líneas
+rem y de LIMITE_PROCEDIMIENTOS (necesita PLATAFORMA_DB_* en .env) y renumerar los pasos.
+rem call :inicio "9/10 sugerirProcedimiento"
+rem "%PYTHON%" sugerirProcedimiento.py --limite %LIMITE_PROCEDIMIENTOS% || goto :fallo
 
-call :inicio "10/10 estandarizarConvocatorias"
+call :inicio "9/9 estandarizarConvocatorias"
 "%PYTHON%" estandarizarConvocatorias.py --pendientes --limite %LIMITE_ESTANDARIZACION% || goto :fallo
 
 echo.

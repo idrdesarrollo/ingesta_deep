@@ -1,5 +1,10 @@
 """Sugerencia de procedimiento de la plataforma IDR por convocatoria (migración 018).
 
+RETIRADO (2026-12-14): la plataforma IDR asigna el procedimiento al hacer el
+matching. Este código se conserva sin borrar, pero ya no se ejecuta: su paso
+de ejecutar_ingesta.bat está comentado. La tabla convocatoria_procedimiento
+queda con la última sugerencia de cada convocatoria y no se actualiza.
+
 Para cada convocatoria no cerrada guarda en convocatoria_procedimiento la
 probabilidad de cada procedimiento del catálogo de la plataforma (suman 1:
 encaje relativo), el más probable y su confianza, con el modelo de decisión
