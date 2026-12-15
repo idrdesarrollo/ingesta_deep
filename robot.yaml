@@ -1,0 +1,51 @@
+# For more details on the format and content:
+# https://github.com/robocorp/rcc/blob/master/docs/recipes.md#what-is-in-robotyaml
+#
+# Cada tarea llama a una función de tareas.py, que ejecuta el script del robot
+# con las credenciales del secreto "oceano_azul" del Vault (ver tareas.py).
+
+tasks:
+  Proceso completo de ingesta:
+    shell: python -m robocorp.tasks run tareas.py -t proceso_completo
+  Traer convocatorias recientes:
+    shell: python -m robocorp.tasks run tareas.py -t conv_recientes
+  Traer todas las convocatorias:
+    shell: python -m robocorp.tasks run tareas.py -t convocatorias_todas
+  Traer convocatorias por fecha:
+    shell: python -m robocorp.tasks run tareas.py -t convocatorias_fecha
+  Reprocesar errores:
+    shell: python -m robocorp.tasks run tareas.py -t reprocesar_errores
+  Actualizar informacion:
+    shell: python -m robocorp.tasks run tareas.py -t update_info
+  Actualizar convocatorias:
+    shell: python -m robocorp.tasks run tareas.py -t update_convoca
+  Resolver historial V9:
+    shell: python -m robocorp.tasks run tareas.py -t resolver_historial
+  Ingesta de documentos (docker):
+    shell: python -m robocorp.tasks run tareas.py -t ingesta_documentos
+  Clasificar bloques:
+    shell: python -m robocorp.tasks run tareas.py -t clasificar_bloques
+  Resumir convocatorias:
+    shell: python -m robocorp.tasks run tareas.py -t resumir_convocatorias
+  # RETIRADO (2026-12-14): la plataforma IDR asigna el procedimiento.
+  # Sugerir procedimiento:
+  #   shell: python -m robocorp.tasks run tareas.py -t sugerir_procedimiento
+  Estandarizar convocatorias:
+    shell: python -m robocorp.tasks run tareas.py -t estandarizar_convocatorias
+  Tests:
+    shell: python -m robocorp.tasks run tareas.py -t tests
+
+environmentConfigs:
+  - environment_windows_amd64_freeze.yaml
+  - environment_linux_amd64_freeze.yaml
+  - environment_darwin_amd64_freeze.yaml
+  - conda.yaml
+
+artifactsDir: output
+
+PATH:
+  - .
+PYTHONPATH:
+  - .
+ignoreFiles:
+  - .gitignore

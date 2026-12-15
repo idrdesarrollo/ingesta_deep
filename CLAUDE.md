@@ -11,19 +11,21 @@ Pipeline: API BDNS → UPSERT PostgreSQL → scoring V1–V9 (reglas) → embedd
 No vive aquí, y no debe añadirse sin decidirlo antes:
 - Recuperación híbrida, reranking, generación con LLM.
 - Cualquier dependencia de PDF u OCR (pymupdf, pytesseract, doctr) o torch
-  con CUDA **en el `.venv` del robot** (`requirements.txt`).
+  con CUDA **en el entorno rcc del robot** (`conda.yaml`).
 
 Ese es otro proyecto. Este robot debe seguir siendo ligero y rápido.
 
-## Ingesta de documentos (en docker, no en el .venv)
+## Ingesta de documentos (en docker, no en el entorno rcc)
 Decidido el 2026-11-03: `ingest_documentos.py` (documentos → descarga → OCR →
 troceado → BGE-M3 → `documento_chunks`) se trajo de oceano-data a la raíz de
 este repo, para tener toda la ingesta en un sitio. Corre SOLO en docker con
 GPU: `docker/Dockerfile.ingesta` (deps congeladas en
 `docker/requirements-ingesta.txt`, Python 3.14), servicio `ingesta` de
 `docker-compose.yml` (`docker compose run --rm ingesta`).
-- Sus dependencias no se añaden a `requirements.txt`, y ninguna tarea del
-  `.venv` la importa.
+- Sus dependencias no se añaden a `conda.yaml` ni a `requirements.txt`, y
+  ninguna tarea del entorno rcc la importa (la tarea `ingesta_documentos` de
+  `tareas.py` solo lanza `docker compose run --rm ingesta`, con las `DB_*`
+  del Vault como variables de entorno).
 - `.dockerignore` es una lista blanca: si la imagen necesita un archivo
   nuevo, añadirlo ahí y en el `COPY` del Dockerfile. Nunca abrirla a `*`
   (metería `.env` y `.venv` en el contexto de build).
@@ -40,14 +42,14 @@ GPU: `docker/Dockerfile.ingesta` (deps congeladas en
 
 ## Clasificación de fragmentos por bloque (Ollama local)
 `clasificarBloques.py` rellena `documento_chunks.bloque` (14 bloques de la
-ficha, catálogo cerrado por CHECK). Corre en el `.venv`, no en docker, y
+ficha, catálogo cerrado por CHECK). Corre en el entorno rcc, no en docker, y
 necesita **Ollama encendido** en `OLLAMA_URL` (por defecto
 `http://127.0.0.1:11434`) con el modelo `qwen3:4b-instruct-2507-q8_0`
 (`BLOQUES_MODELO`). Si Ollama no responde: `[AVISO]` y código 0 (las reglas
 sí se aplican; el LLM lo intenta al día siguiente).
 - Pasadas: `reglas` (solo fragmentos con su título dentro), `llm` (el resto,
   con el título vigente heredado de los fragmentos anteriores) y `diaria`
-  (las dos seguidas; es el paso 7/9 de `ejecutar_ingesta.bat`). Lotes de 500
+  (las dos seguidas; es el paso 7/9 de `tareas.proceso_completo`). Lotes de 500
   por id con commit por lote: reanudable. `--ensayo CSV` no escribe en la
   base (sesión de solo lectura) y deja además 50 filas para leer a mano.
 - `bloque_version` (`titulo-1`, `llm-<prompt>-<modelo>`): un fragmento con
@@ -56,7 +58,7 @@ sí se aplican; el LLM lo intenta al día siguiente).
 - Fallos por fragmento → `errores_procesamiento` con etapa `'bloque'`
   (migración 012) y `contexto.chunk_id`; tras 3 intentos pendientes se deja
   de reintentar. `Ejecucion.resolver_bloques()` los cierra.
-- `ejecutar_ingesta.bat`: `LIMITE_BLOQUES` (tope por ejecución) y
+- `tareas.py`: `LIMITE_BLOQUES` (tope por ejecución) y
   `BLOQUES_DESDE_ID=154940` (máximo id al aplicar 011). Los fragmentos
   anteriores se rellenan en pasadas aprobadas una a una; al acabar, poner
   `BLOQUES_DESDE_ID=0`.
@@ -73,7 +75,7 @@ sí se aplican; el LLM lo intenta al día siguiente).
 vale aquí (código 2): escribiría textos falsos que no se regeneran. Cada
 ejecución tiene coste (el log da tokens y $; ~0,0012 $ por convocatoria con
 `deepseek/deepseek-v4.1-flash`), también `--ensayo`. Es el paso 8/9 de
-`ejecutar_ingesta.bat`, después de `clasificarBloques` (usa sus bloques);
+`tareas.proceso_completo`, después de `clasificarBloques` (usa sus bloques);
 activado el 2026-11-17 con el visto bueno del usuario.
 - Sin `max_tokens` en la petición: el modelo razona y el tope se gastaba en el
   razonamiento (respuesta sin contenido, `finish_reason='length'`).
@@ -134,7 +136,7 @@ activado el 2026-11-17 con el visto bueno del usuario.
 ## Sugerencia de procedimiento (Jev, catálogo de la plataforma) — RETIRADA
 **Retirada el 2026-12-14 (decisión del usuario): la plataforma IDR asigna el
 procedimiento al hacer el matching.** El código se conserva sin borrar, pero no
-se ejecuta: su paso de `ejecutar_ingesta.bat` está comentado (`rem`). La tabla
+se ejecuta: su paso y su tarea están comentados en `tareas.py` y `robot.yaml`. La tabla
 `convocatoria_procedimiento` la quita la migración 019 (para reactivar el
 código habría que volver a aplicar la 018; el valor `'procedimiento'` sigue
 permitido en la etapa de `errores_procesamiento`). No volver a
@@ -180,18 +182,25 @@ enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
   tienen sugerencia guardada DESPUÉS del error. No reprocesable.
 - `--ensayo CSV`: base de ingesta en solo lectura, una columna por
   procedimiento; llama a Jev (coste mínimo).
-- Era el paso 9/10 de `ejecutar_ingesta.bat` (`LIMITE_PROCEDIMIENTOS`, 2000), después
-  del resumen (hoy comentado); activado el 2026-12-09, tras la primera pasada (1.471
+- Era el paso 9/10 del proceso diario (`LIMITE_PROCEDIMIENTOS`, 2000), después
+  del resumen (hoy comentado en `tareas.py`); activado el 2026-12-09, tras la primera pasada (1.471
   convocatorias, 0,22 $, sin errores). La base de la plataforma está en un
   servidor remoto que a veces corta la conexión: ese día el paso avisa y no
   clasifica nada.
 
 ## Stack
-- Python >= 3.10 (verificado con 3.13) en entorno virtual `.venv`
-  (`requirements.txt`). SO: Windows. Sin Robocorp: cada tarea es un script
-  `python <tarea>.py`; la programación horaria es externa (Programador de
-  tareas de Windows).
-- Secretos por variables de entorno, cargadas desde `.env` (ver `.env.example`).
+- Robocorp: Python 3.10 en entorno rcc (`conda.yaml`; `requirements.txt` lleva
+  las mismas versiones para entornos fuera de rcc: si cambia una, cambiar la
+  otra). SO: Windows. Las tareas están en `robot.yaml` y `tareas.py`; la
+  programación horaria es de Control Room.
+- Este repositorio es la versión Robocorp del robot Python
+  (`../obtencion_convocatorias_python`): mismos scripts y mismo historial de
+  git; solo cambian `robot.yaml`, `conda.yaml` y `tareas.py` (y que no tiene
+  `ejecutar_ingesta.bat`). Los scripts se mantienen idénticos en los dos: no
+  meter `robocorp` en ellos.
+- Secretos: secreto `oceano_azul` del Vault, con las claves de `.env.example`.
+  `tareas.py` las pasa a cada script como variables de entorno, que mandan
+  sobre `.env` (opcional, solo desarrollo local y scripts fuera de rcc).
 - PostgreSQL con `vector` (pgvector) y `uuid-ossp`.
 - psycopg2, pandas, sentence-transformers, python-dotenv.
 - API BDNS: https://www.infosubvenciones.es/bdnstrans/api
@@ -307,14 +316,17 @@ enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
   no se ejecuta).
 - `sugerirProcedimiento.py` — % de encaje con los procedimientos de la
   plataforma (RETIRADO: ver "Sugerencia de procedimiento").
-- `ejecutar_ingesta.bat` — proceso completo en 9 pasos, en orden:
+- `tareas.py` — tareas de `robot.yaml`: una por script, `tests` y
+  `proceso_completo` (9 pasos, en orden):
   convRecientes, reprocesarErrores, updateInfo, updateConvoca,
   resolverHistorial, ingesta docker, clasificarBloques, resumirConvocatorias,
   estandarización (el de sugerirProcedimiento está comentado). `reprocesarErrores` y `updateInfo` van justo después de la
   carga para que lo reprocesado y lo revisado pase por los pasos siguientes
   (`LIMITE_REPROCESO`, 200; `LIMITE_REVISION`, 2000); `updateInfo` antes de
   `updateConvoca` para que las fechas nuevas entren en el recálculo de
-  vigencia.
+  vigencia. Cada paso es un proceso aparte con `sys.executable`; un código
+  distinto de 0 hace fallar la tarea y para el proceso. Los límites por
+  ejecución son constantes de `tareas.py`.
 - `backup_oceano_azul.bat` — `pg_dump -Fc` de la base de `.env` con el
   contenedor docker `mi-postgres` (lo verifica con `pg_restore -l`), en
   `backups/` (ignorado por git).
@@ -332,7 +344,7 @@ enriquecer el detalle de los procedimientos, y catálogo leído de la plataforma
   duración en `text_fin`, nunca si ese fin es `bdns`). Toca solo las dos
   fechas, sus orígenes y `estado_vigencia`. Ensayo por defecto (solo
   lectura, `--csv` obligatorio); escribe solo con `--aplicar`, y su CSV
-  guarda los valores anteriores para deshacer. Corre en el `.venv`.
+  guarda los valores anteriores para deshacer. Corre en el entorno rcc.
 
 ## V9 desacoplado de la ingesta (historial de recurrencia)
 `buscar_historial_previo()` hace 1-3 llamadas HTTP a BDNS por convocatoria.
@@ -446,5 +458,5 @@ y la fragilidad de matching que esto resolvió.
   usuario para que lo lance él. Las consultas de solo lectura (`SELECT`, ensayos
   en sesión de solo lectura) sí puede ejecutarlas.
 - Trabajar en rama de git; mostrar el diff y esperar aprobación.
-- Nunca commitear credenciales ni el DSN: van en `.env` (ignorado por git) o por variable de entorno.
+- Nunca commitear credenciales ni el DSN: van en el Vault, en `.env` (ignorado por git) o por variable de entorno.
 - Antes de una migración o un backfill: recordar `pg_dump`.

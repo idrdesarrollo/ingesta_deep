@@ -17,7 +17,7 @@ de la búsqueda semántica / RAG que consumen otros proyectos.
 2. [Pipeline](#pipeline)
 3. [Requisitos y librerías](#requisitos-y-librerías)
 4. [Instalación](#instalación)
-5. [Configuración (.env)](#configuración-env)
+5. [Configuración (Vault)](#configuración-vault)
 6. [Base de datos](#base-de-datos)
 7. [Ejecución de las tareas](#ejecución-de-las-tareas)
 8. [Errores y reproceso](#errores-y-reproceso)
@@ -41,7 +41,7 @@ rápido.
 | Ingesta desde la API BDNS | Recuperación híbrida y reranking |
 | UPSERT en PostgreSQL | LLM en la ingesta diaria |
 | Scoring V1–V9 por reglas (offline) | API HTTP y frontend |
-| Embedding BGE-M3 de cada convocatoria | PDF / OCR en el `.venv` del robot |
+| Embedding BGE-M3 de cada convocatoria | PDF / OCR en el entorno rcc del robot |
 | Resolución diferida del historial V9 | |
 | Estandarización manual con LLM (lee `documento_chunks`) | |
 | Ingesta de documentos → `documento_chunks` (`ingest_documentos.py`, **solo en docker**) | |
@@ -78,49 +78,64 @@ registra, y el resto del lote se guarda. Un error en scoring o embedding
 
 ## Requisitos y librerías
 
-- **Python ≥ 3.10** (verificado con 3.13), en entorno virtual `.venv`.
-- **Windows** (la programación se hace con el Programador de tareas).
+- **Robocorp**: entorno rcc con **Python 3.10** (`conda.yaml`), tareas en
+  `robot.yaml` (funciones de `tareas.py`). Se ejecuta con Robocorp Code (VS
+  Code), `rcc run` o un Worker de Control Room.
+- **Windows**.
 - **PostgreSQL 15+** con las extensiones `vector` (pgvector) y `uuid-ossp`.
-- Acceso a Internet: API BDNS y, la primera vez, Hugging Face (descarga del
-  modelo BGE-M3, ~2,2 GB).
+- **Docker Desktop con GPU** para la ingesta de documentos y **Ollama** para la
+  clasificación de bloques, en la máquina que ejecute el proceso completo.
+- Acceso a Internet: API BDNS, OpenRouter y, la primera vez, Hugging Face
+  (descarga del modelo BGE-M3, ~2,2 GB).
 
-Dependencias (`requirements.txt`, versiones fijadas):
+Dependencias (`conda.yaml`, versiones fijadas; `requirements.txt` lleva las
+mismas para entornos fuera de rcc, como el venv con GPU del backfill):
 
 | Librería | Uso |
 |---|---|
-| `requests` | Cliente de la API BDNS |
+| `robocorp` | Tareas (`robocorp.tasks`), log, Vault y work items |
+| `requests` | Cliente de la API BDNS y de OpenRouter |
 | `psycopg2-binary` | Conexión PostgreSQL (`keywords/db.py`) |
 | `pgvector` | Adaptador de vectores (solo `scripts/backfill_embeddings.py`) |
-| `python-dotenv` | Carga de credenciales desde `.env` |
+| `python-dotenv` | `.env` opcional (desarrollo local y scripts fuera de rcc) |
 | `pandas` | Catálogo de órganos BDNS y utilidades de datos |
+| `pydantic` | Esquema y validación de la ficha estandarizada |
 | `sentence-transformers` | Carga y ejecución del modelo BGE-M3 |
 | `transformers`, `tokenizers`, `huggingface_hub`, `safetensors` | Dependencias del modelo |
 | `torch` | Inferencia (build CPU para el robot; CUDA para el backfill) |
 | `numpy` | Vectores |
 
 > Las versiones de ML (torch, transformers, sentence-transformers…) están
-> probadas juntas. Si se suben, comprobar antes que el modelo carga:
-> `python -c "from keywords import embedder; embedder._get_model()"`.
+> probadas juntas. Si se suben, comprobar antes que el modelo carga y pasar la
+> tarea **Tests**.
 
 ---
 
 ## Instalación
 
+rcc construye el entorno de `conda.yaml` la primera vez que se ejecuta una
+tarea. Para comprobarlo:
+
 ```powershell
-py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install --upgrade pip
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-copy .env.example .env      # y rellenar credenciales
+rcc run -t "Tests"
 ```
 
-Para trabajar con el entorno activado: `.venv\Scripts\Activate.ps1`.
+La imagen de la ingesta de documentos se construye aparte, una vez:
+`docker compose build ingesta`.
 
 ---
 
-## Configuración (.env)
+## Configuración (Vault)
 
-Todas las credenciales van por variables de entorno, cargadas desde `.env`
-(ignorado por git). Plantilla: `.env.example`.
+Las credenciales y la configuración van en el secreto **`oceano_azul`** del
+Vault de Control Room, con una clave por variable (los mismos nombres que en
+`.env.example`). `tareas.py` lee el secreto y pasa cada clave al script como
+variable de entorno; si no puede leerlo, la tarea falla. Para ejecutar en local
+con el Vault, conectar Robocorp Code al workspace de Control Room.
+
+Un `.env` en la carpeta (ignorado por git) sigue funcionando para desarrollo
+local y para los scripts que corren fuera de rcc (`scripts/`,
+`backup_oceano_azul.bat`), pero las variables del Vault mandan sobre él.
 
 | Variable | Uso | Por defecto |
 |---|---|---|
@@ -163,32 +178,44 @@ Diagrama base de datos:
 
 ## Ejecución de las tareas
 
-Cada tarea es un script independiente; se lanza desde la raíz del proyecto:
+Tareas de `robot.yaml` (`rcc run -t "<nombre>"`, Robocorp Code o Control Room).
+Cada una ejecuta el script en un proceso aparte con las credenciales del Vault;
+un código de salida distinto de 0 hace fallar la tarea. Los límites por
+ejecución son constantes de `tareas.py`.
 
-| Tarea | Comando | Para qué |
+| Tarea | Script | Para qué |
 |---|---|---|
-| Traer todas las convocatorias | `python convocatorias.py` | Carga histórica completa |
-| Traer convocatorias por fecha | `python convocatoriasFecha.py --desde 01/09/2026 --hasta 15/09/2026` | Rango concreto (`dd/mm/aaaa`) |
-| Traer convocatorias recientes | `python convRecientes.py` | **Ejecución diaria** (D-1; solo pide a BDNS y guarda las que no están ya en la base) |
-| Actualizar convocatorias | `python updateConvoca.py` | Recalcula el estado de las abiertas y pendientes por sus fechas: abre las pendientes que empiezan y cierra las vencidas (sin red) |
-| Revisar en BDNS | `python updateInfo.py [--dry-run] [--codigo C] [--limite N]` | Vuelve a pedir a BDNS las guardadas por cadencia: abiertas/pendientes a diario, indefinidas/sin datos y cerradas recientes con fin calculado cada 7 días, el resto cada 30; guarda los anuncios y no reescribe las que no cambiaron (huella) |
-| Resolver historial V9 | `python resolverHistorial.py` | Calcula V9 por lotes (horario propio) |
-| Reprocesar errores | `python reprocesarErrores.py [--dry-run] [--codigo C] [--limite N] [--max-intentos N]` | Vuelve a pedir a BDNS las convocatorias con errores pendientes (ver [Errores y reproceso](#errores-y-reproceso)) |
-| Estandarizar convocatorias | `python estandarizarConvocatorias.py --codigo 931851 --prueba` | **Manual**: ficha JSON con LLM de una convocatoria |
-| | `python estandarizarConvocatorias.py --pendientes --limite 20` | **Manual**: lote de pendientes (`--forzar`, `--prueba`, `--fecha-analisis AAAA-MM-DD` opcionales) |
-| Ingesta de documentos | `docker compose run --rm ingesta` | Descarga, OCR, troceado y embedding de los documentos de las abiertas → `documento_chunks`. Corre en **docker con GPU**, no en el `.venv` (ver abajo). `-e MAX_DOCS=20` para una prueba corta |
-| Proceso completo | `ejecutar_ingesta.bat` | Ejecuta en orden `convRecientes`, `updateConvoca`, `resolverHistorial`, la ingesta de documentos y la estandarización de pendientes (`--sin-pausa` para el Programador de tareas) |
+| Proceso completo de ingesta | (los 9 pasos) | **Ejecución diaria**: convRecientes, reprocesarErrores, updateInfo, updateConvoca, resolverHistorial, ingesta de documentos (docker), clasificarBloques, resumirConvocatorias y estandarización. Si un paso falla, no ejecuta los siguientes |
+| Traer convocatorias recientes | `convRecientes.py` | Desde la última guardada (-2 días) hasta hoy |
+| Traer todas las convocatorias | `convocatorias.py` | Carga histórica completa |
+| Traer convocatorias por fecha | `convocatoriasFecha.py` | Rango concreto: work item `{"desde": "dd/mm/aaaa", "hasta": "dd/mm/aaaa"}` |
+| Reprocesar errores | `reprocesarErrores.py --limite 200` | Vuelve a pedir a BDNS las convocatorias con errores pendientes (ver [Errores y reproceso](#errores-y-reproceso)) |
+| Actualizar informacion | `updateInfo.py --limite 2000` | Revisión en BDNS por cadencia: abiertas/pendientes a diario, indefinidas/sin datos y cerradas recientes con fin calculado cada 7 días, el resto cada 30 |
+| Actualizar convocatorias | `updateConvoca.py` | Recalcula el estado de vigencia por fechas (sin red) |
+| Resolver historial V9 | `resolverHistorial.py` | Calcula V9 por lotes |
+| Ingesta de documentos (docker) | `docker compose run --rm ingesta` | Descarga, OCR, troceado y embedding de los documentos → `documento_chunks` (docker con GPU, ver abajo) |
+| Clasificar bloques | `clasificarBloques.py --pasada diaria` | Bloque de la ficha de los fragmentos nuevos (Ollama local) |
+| Resumir convocatorias | `resumirConvocatorias.py` | Título, resumen y objetivo de las nuevas (OpenRouter) |
+| Estandarizar convocatorias | `estandarizarConvocatorias.py --pendientes --limite 20` | Ficha JSON con LLM de las pendientes |
+| Tests | `python -m unittest discover tests` | Batería de tests en el entorno rcc (sin Vault ni base) |
 
-(`python` = `.venv\Scripts\python.exe`, o activar antes el entorno.)
+La sugerencia de procedimiento (`sugerirProcedimiento.py`) está retirada desde
+el 2026-12-14: su tarea está comentada en `robot.yaml` y `tareas.py`.
+
+Para las opciones manuales de un script (`--codigo`, `--dry-run`, `--ensayo`,
+`--prueba`…), ejecutarlo en el entorno rcc: `rcc task shell` y después
+`python <script>.py ...`. En esa consola el Vault no se lee: hace falta un
+`.env` local.
 
 La estandarización no tiene horario: necesita la migración 009 y la tabla
 `documento_chunks` (la genera `ingest_documentos.py`).
 
 **Ingesta de documentos en docker.** `ingest_documentos.py` necesita PyMuPDF,
-OCR (docTR/Tesseract) y torch con CUDA, que el `.venv` del robot no instala a
+OCR (docTR/Tesseract) y torch con CUDA, que el entorno rcc del robot no instala a
 propósito. Su imagen es `docker/Dockerfile.ingesta` (dependencias congeladas en
 `docker/requirements-ingesta.txt`) y su servicio `ingesta` está en
-`docker-compose.yml`, que lee las `DB_*` del `.env`. La primera vez:
+`docker-compose.yml`, que toma las `DB_*` del entorno (en la tarea, del Vault)
+o del `.env`. La primera vez:
 `docker compose build ingesta`. Usa el volumen externo `oceano-data_hf_cache`,
 donde ya están descargados BGE-M3 y docTR. En una máquina nueva, créalo antes:
 `docker volume create oceano-data_hf_cache`.
@@ -313,23 +340,16 @@ WHERE estado = 'pendiente' GROUP BY etapa ORDER BY 2 DESC;
 ```
 
 **Orden de despliegue:** migración 010 primero, código después. Sin la tabla,
-las tareas del `.venv` siguen funcionando (el registro falla por `stderr`),
+las tareas siguen funcionando (el registro falla por `stderr`),
 pero `ingest_documentos.py` la consulta al seleccionar y no procesa nada.
 
 ---
 
 ## Programación diaria
 
-Con el Programador de tareas de Windows (ejemplo: ingesta a las 06:00, V9 a las
-07:30, refresco a las 08:30):
-
-```powershell
-$dir = "C:\ruta\a\obtencion_convocatorias_python"
-mkdir "$dir\logs" -Force
-schtasks /Create /TN "OceanoAzul\convRecientes"      /SC DAILY /ST 06:00 /TR "cmd /c cd /d $dir && .venv\Scripts\python.exe convRecientes.py >> logs\convRecientes.log 2>&1"
-schtasks /Create /TN "OceanoAzul\resolverHistorial"  /SC DAILY /ST 07:30 /TR "cmd /c cd /d $dir && .venv\Scripts\python.exe resolverHistorial.py >> logs\resolverHistorial.log 2>&1"
-schtasks /Create /TN "OceanoAzul\updateConvoca"      /SC DAILY /ST 08:30 /TR "cmd /c cd /d $dir && .venv\Scripts\python.exe updateConvoca.py >> logs\updateConvoca.log 2>&1"
-```
+En Control Room: un proceso con la tarea **Proceso completo de ingesta**,
+programado a diario (por ejemplo a las 06:00), en un Worker de la máquina que
+tiene Docker con GPU y Ollama.
 
 ---
 
@@ -489,6 +509,9 @@ filas = db.query(
 convocatorias.py            Tarea: traer todas las convocatorias
 convRecientes.py            Tarea: traer recientes (ejecución diaria)
 convocatoriasFecha.py       Tarea: traer por rango de fechas (--desde / --hasta)
+robot.yaml                  Tareas Robocorp (llaman a tareas.py)
+tareas.py                   Tareas: ejecuta cada script con el Vault; proceso completo y límites
+conda.yaml                  Entorno rcc (Python 3.10 y dependencias)
 updateConvoca.py            Tarea: cerrar convocatorias vencidas
 updateInfo.py               Tarea: refrescar abiertas contra BDNS
 resolverHistorial.py        Tarea: resolver V9 por lotes
@@ -522,8 +545,8 @@ scripts/
 tests/                      Pruebas unittest (sin BD ni red) y mini golden set sintético
 migrations/                 Cambios de esquema numerados y transaccionales
 schema_init.sql             Esquema completo (estado final)
-requirements.txt            Dependencias
-.env.example                Plantilla de configuración
+requirements.txt            Dependencias para entornos fuera de rcc (mismas versiones que conda.yaml)
+.env.example                Claves del secreto oceano_azul del Vault (y de un .env local)
 ARQUITECTURA.md             Documento de arquitectura
 ```
 
